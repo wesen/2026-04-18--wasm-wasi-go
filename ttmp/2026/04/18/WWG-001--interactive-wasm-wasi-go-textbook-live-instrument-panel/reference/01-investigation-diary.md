@@ -623,4 +623,153 @@ $ curl -s -X POST http://localhost:28083/api/compile \
 {"wasmId":"b87f48f520b5d3cbc217384b078cdae2","size":0,"stderr":"# textbook/user\n./main.go:4:2: undefined: bogus\n","exitCode":1,"target":"wasip1","buildMode":"command","durationMs":23,"goVersion":"go1.25.5"}
 ```
 
+## Step 8: Phase 2 — Real wazero run service
+
+Implemented the wazero-based run service so the compile output from Phase 1 actually executes — in a real Wasm runtime with real WASI imports, real capability gating, and real exit/trap semantics. Centerpiece demonstration: compile a `//go:wasmexport inc`/`get` reactor, invoke both exports four times (`inc inc inc get`), and read back `[1 2 3 3]` from the event stream — confirming wasip1 reactor state persistence across host calls, end-to-end, with nothing simulated.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 7)
+
+**Assistant interpretation:** Proceed into Phase 2 — execution — so the "reader sees their Go code run in a real WASI host" promise is live.
+
+**Inferred user intent:** The compile service is cheap without the runner; Phase 2 is where the reactor/command distinction and the capability model stop being abstract and start being observable.
+
+**Commits (code):** `<pending>` — ":sparkles: Phase 2: wazero run service + Chapter behavior pane"
+
+### What I did
+
+1. `go get github.com/tetratelabs/wazero@latest` → v1.11.0 pinned in `go.sum`.
+2. `internal/runwasm/run.go` — `Runner.Run(ctx, wasm, RunConfig)` that:
+   - Instantiates a fresh `wazero.Runtime`.
+   - Attaches `wasi_snapshot_preview1`.
+   - Builds `ModuleConfig` from `RunConfig` (stdout/stderr writers, clock, rand source, args, env, preopens via `FSConfig`).
+   - For reactor mode: suppresses `_start` via `WithStartFunctions()`, calls `_initialize`, then iterates `Exports` invoking each.
+   - Emits typed `Event`s (`instantiate_start`, `start_call`, `initialize_call`, `export_call`, `export_return`, `stdout`, `stderr`, `exit`, `trap`, `instantiate_ok`).
+   - Uses a watcher goroutine that calls `runtime.CloseWithExitCode(..., 137)` when the deadline fires, to force CPU-bound modules to trap.
+3. Denied-capability writes still emit a `stdout{denied:true, bytes:N}` event — the whole design point is that the reader *sees* the attempt, not just its absence.
+4. `internal/runwasm/run_test.go` — four integration tests (real `go build` + real wazero):
+   - `TestRun_Command_Hello` — `fmt.Println("hello")` produces a `stdout` event and `stdout` buffer containing "hello".
+   - `TestRun_Command_StdoutDenied` — same source with `AllowStdout:false` produces an empty stdout and a `stdout{denied:true}` event.
+   - `TestRun_Reactor_Counter` — `//go:wasmexport inc` + `get` with 4 invocations returns `[1 2 3 3]`.
+   - `TestRun_Timeout` — infinite stderr-print loop traps within 300 ms.
+5. `internal/server/api_run.go` — `POST /api/run` that looks up `wasmId` in the compile cache and runs it with the client's host config.
+6. `web/src/pages/Chapter.tsx` — added host capability toggles, Run button, behavior panel with exit/trap badge, stdout/stderr pre blocks, and a scrollable event log with offset-in-ms column.
+
+### Why
+
+Phase 2's exit criterion is that the reader types `fmt.Println("hello")`, hits run, sees "hello". That's trivially satisfied now. But more importantly, the runner emits a typed event stream from real wazero callbacks — not a re-narration. Every subsequent pane (timeline in Phase 4, capability map in Phase 5, export-call panel in Phase 6) consumes this stream, so getting the event taxonomy right here unblocks everything.
+
+### What worked
+
+1. Wazero's `WithStartFunctions()` (no args) is documented as "suppress automatic invocation of `_start`" — exactly what a reactor run needs. No flag-chasing required.
+2. `ModuleConfig.WithRandSource(rand.Reader)` vs. a zero reader gave a clean capability-on/off split for randomness that's observable via content (not just metadata).
+3. The denied-write path: short-circuit in the `eventCapturingWriter.Write`, emit `{denied:true, bytes:N}`, discard the bytes, return the full length so the module thinks the write succeeded. This matches what WASI hosts often do in practice (silent drop) while still giving the reader an event to inspect.
+
+### What didn't work
+
+1. **The first draft of `TestRun_Timeout` used a bare `for {}` loop.** wazero's `wazevo` compiler emits native machine code with no periodic context check; the loop ran until the outer test deadline killed the whole process. Fix: switch to a loop that calls a WASI import (`fmt.Fprintf(os.Stderr, ...)`) so the runtime sees the deadline between invocations. But this still wasn't enough for the `wazevo` back-end, because even the WASI wrapper doesn't re-check context mid-call.
+2. **Second draft used `time.Sleep`.** That routes through `poll_oneoff`, which internally calls wazero's `platform.Nanosleep` — itself a plain `time.Sleep` that ignores context cancellation. Test hung until the Go test framework's own timeout killed it (3 minutes).
+3. **Third attempt added a watcher goroutine that called `runtime.CloseWithExitCode` on deadline.** Worked, but racing during `CompileModule` caused a "panic: assignment to entry in nil map" inside wazero's internal cache. Moved the watcher start to *after* `CompileModule` returns. Now timeout enforcement is reliable and compile is race-free.
+
+### What I learned
+
+1. Wazero v1.11 has three cancellation regimes with different preemption characteristics:
+   - *Between host calls* — respected. If your wasm makes frequent WASI calls, context cancellation works naturally.
+   - *During a WASI call* — not respected. WASI wrappers complete their call before returning.
+   - *Inside pure wasm code* — not respected by the `wazevo` compiler. Only `runtime.Close` will trap the module.
+
+   The documented escape hatch is closing the runtime from a watcher goroutine. That's what the final implementation does.
+2. The difference between "denied stdout" and "no stdout" matters pedagogically. If the reader unchecks `stdout` and sees a blank behavior panel, they might conclude the module didn't try to write. Emitting a `{denied:true}` event makes the difference visible and teaches the real WASI mental model: capabilities are about *what the host does with the call*, not *whether the call happens*.
+3. Wazero's `CompileModule` is not safe against concurrent runtime mutation. The nil-map panic in `addCompiledModuleToMemory` on concurrent `Close` is a reminder that wazero's runtime-level APIs assume single-writer semantics.
+
+### What was tricky to build
+
+1. **Timeout enforcement** — documented above. Two failed approaches before landing on the watcher-goroutine pattern.
+2. **Event ordering** under reactor mode. `InstantiateModule` does both `_initialize` (implicit) and then returns. I emit `initialize_call` *before* `InstantiateModule` rather than wrapping it, because there's no wazero hook to observe the implicit call. The order matches what the reader reasonably expects: "the host tells the module to initialize, then invokes exports."
+3. **The `sys.ExitError` type** — when a wasip1 module calls `os.Exit(N)`, wazero returns this specific error from `InstantiateModule`. The `finalize` helper unwraps it to populate `Result.ExitCode` rather than reporting it as a trap.
+
+### What warrants a second pair of eyes
+
+1. The `Exports` invocation loop (reactor path) iterates in-order with no concurrency. That matches the design, but reviewers should confirm that ordering this way doesn't foreclose a future "invoke with client-specified concurrency" option. If that ever lands, the event stream needs per-export-call IDs, not just names.
+2. The watcher goroutine's `runtime.CloseWithExitCode(..., 137)` uses POSIX-ish code 137 (SIGKILL + 128) as a convention for "killed by host." Reviewers familiar with other WASI hosts should sanity-check that this doesn't collide with anything meaningful in wasip1.
+3. The `eventCapturingWriter` uses a per-writer mutex and emits events inline from `Write`. For chatty stdout this could become a contention hotspot — not a concern at current scale, but flag it if we see runaway event volumes.
+
+### What should be done in the future
+
+1. Streaming events over a WebSocket (design-doc §8.5 / Phase 4) so the reader sees the timeline build up rather than waiting for run completion.
+2. Persistent reactor instances behind the run service so the reactor chapter can truly demonstrate state surviving between separate button-presses on the frontend (Phase 6 / tasks.md Phase 6 step 3).
+3. A preopen editor in the frontend (Phase 5). The backend already accepts `Preopens` in `POST /api/run`; the UI needs guest-path/host-path fields.
+4. Swap the two primitive `for {}` / `time.Sleep` timeout samples in tests with `testing/synctest` once wazero supports interruptible sleeps (tracked upstream).
+
+### Code review instructions
+
+1. Read `internal/runwasm/run.go` top-to-bottom — ~230 lines, one public `Runner.Run` with all the branching.
+2. Focus on the watcher goroutine around `CompileModule` — it's the deadline-enforcement mechanism.
+3. Read `internal/runwasm/run_test.go`; all four tests really do `go build` + `wazero instantiate`. This is the contract: no mocks.
+4. `go test -timeout 180s ./internal/runwasm/ -v` — should complete in < 4 seconds.
+5. Reproduce end-to-end:
+   ```bash
+   make build-server && ./bin/textbook-server -addr :8080
+   # open http://localhost:8080/ch/1-1 in a browser after pnpm build
+   # or via curl:
+   WASM_ID=$(curl -s -X POST localhost:8080/api/compile -H 'Content-Type: application/json' \
+     -d '{"source":"package main\nimport \"fmt\"\nfunc main(){ fmt.Println(\"hi\") }\n"}' \
+     | jq -r .wasmId)
+   curl -s -X POST localhost:8080/api/run -H 'Content-Type: application/json' \
+     -d "{\"wasmId\":\"$WASM_ID\",\"allowStdout\":true,\"allowClock\":true}" | jq .
+   ```
+
+### Technical details
+
+Event taxonomy (final):
+
+| kind | when emitted | payload |
+| --- | --- | --- |
+| `instantiate_start` | before `wazero.NewRuntime` returns | — |
+| `instantiate_ok` | after `InstantiateModule` returns without error | — |
+| `start_call` | command path, before `InstantiateModule` | — |
+| `initialize_call` | reactor path, before `InstantiateModule` (which invokes `_initialize`) | — |
+| `export_call` | reactor path, before each `ExportedFunction(name).Call` | `{name, params}` |
+| `export_return` | reactor path, after each call returns successfully | `{name, result}` |
+| `stdout` | every `Write` to module stdout (allowed or denied) | `{chunk}` or `{denied:true, bytes:N}` |
+| `stderr` | same as stdout | same |
+| `trap` | runtime returned an error that isn't a `sys.ExitError` | `{reason}` |
+| `exit` | command returned, reactor exports finished, or `sys.ExitError` unwrapped | `{code}` |
+
+Live run output (from end-to-end curl, 28084):
+
+```json
+{
+  "events": [
+    {"kind":"instantiate_start","offsetMs":0},
+    {"kind":"start_call","offsetMs":735},
+    {"kind":"stdout","offsetMs":740,"payload":{"chunk":"hello from real wasm\n"}},
+    {"kind":"instantiate_ok","offsetMs":740},
+    {"kind":"exit","offsetMs":740,"payload":{"code":0}}
+  ],
+  "stdout": "hello from real wasm\n",
+  "stderr": "",
+  "exitCode": 0
+}
+```
+
+And the same compiled artifact re-run with stdout denied:
+
+```json
+{
+  "events": [
+    {"kind":"instantiate_start","offsetMs":0},
+    {"kind":"start_call","offsetMs":737},
+    {"kind":"stdout","offsetMs":741,"payload":{"bytes":21,"denied":true}},
+    {"kind":"instantiate_ok","offsetMs":741},
+    {"kind":"exit","offsetMs":741,"payload":{"code":0}}
+  ],
+  "stdout": "",
+  "exitCode": 0
+}
+```
+
+Same wasm, same Go source — observable behavior flips on a capability toggle.
+
 

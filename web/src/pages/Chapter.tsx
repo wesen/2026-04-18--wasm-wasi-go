@@ -15,6 +15,27 @@ type CompileResponse = {
   goVersion: string;
 };
 
+type WasmEvent = {
+  kind: string;
+  offsetMs: number;
+  payload?: Record<string, unknown>;
+};
+
+type RunResponse = {
+  events: WasmEvent[];
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+  trapped?: string;
+};
+
+type HostConfig = {
+  allowStdout: boolean;
+  allowStderr: boolean;
+  allowClock: boolean;
+  allowRandom: boolean;
+};
+
 const DEFAULT_SOURCE = `package main
 
 import "fmt"
@@ -30,45 +51,84 @@ export function Chapter() {
   const [source, setSource] = useState<string>(DEFAULT_SOURCE);
   const [target, setTarget] = useState<Target>("wasip1");
   const [buildMode, setBuildMode] = useState<BuildMode>("command");
-  const [result, setResult] = useState<CompileResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState(false);
+  const [host, setHost] = useState<HostConfig>({
+    allowStdout: true,
+    allowStderr: true,
+    allowClock: true,
+    allowRandom: false,
+  });
 
-  const abortRef = useRef<AbortController | null>(null);
+  const [compileResult, setCompileResult] = useState<CompileResponse | null>(
+    null,
+  );
+  const [compileError, setCompileError] = useState<string | null>(null);
+  const [compiling, setCompiling] = useState(false);
 
-  const compile = useCallback(async () => {
-    abortRef.current?.abort();
-    const ctrl = new AbortController();
-    abortRef.current = ctrl;
-    setPending(true);
-    setError(null);
-    try {
-      const r = await fetch("/api/compile", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ source, target, buildMode }),
-        signal: ctrl.signal,
-      });
-      if (!r.ok) {
-        const msg = await r.text();
-        throw new Error(`${r.status}: ${msg}`);
+  const [runResult, setRunResult] = useState<RunResponse | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+
+  const compileAbort = useRef<AbortController | null>(null);
+
+  const doCompile = useCallback(
+    async (src: string): Promise<CompileResponse | null> => {
+      compileAbort.current?.abort();
+      const ctrl = new AbortController();
+      compileAbort.current = ctrl;
+      setCompiling(true);
+      setCompileError(null);
+      try {
+        const r = await fetch("/api/compile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source: src, target, buildMode }),
+          signal: ctrl.signal,
+        });
+        if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+        const json = (await r.json()) as CompileResponse;
+        setCompileResult(json);
+        return json;
+      } catch (e) {
+        if ((e as Error).name === "AbortError") return null;
+        setCompileError((e as Error).message);
+        return null;
+      } finally {
+        setCompiling(false);
       }
-      const json = (await r.json()) as CompileResponse;
-      setResult(json);
-    } catch (e) {
-      if ((e as Error).name === "AbortError") return;
-      setError((e as Error).message);
-    } finally {
-      setPending(false);
-    }
-  }, [source, target, buildMode]);
+    },
+    [target, buildMode],
+  );
 
   useEffect(() => {
     const id = setTimeout(() => {
-      void compile();
+      void doCompile(source);
     }, 400);
     return () => clearTimeout(id);
-  }, [compile]);
+  }, [source, doCompile]);
+
+  const doRun = useCallback(async () => {
+    if (!compileResult || compileResult.exitCode !== 0) return;
+    setRunning(true);
+    setRunError(null);
+    setRunResult(null);
+    try {
+      const r = await fetch("/api/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wasmId: compileResult.wasmId,
+          ...host,
+        }),
+      });
+      if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+      const json = (await r.json()) as RunResponse;
+      setRunResult(json);
+    } catch (e) {
+      setRunError((e as Error).message);
+    } finally {
+      setRunning(false);
+    }
+  }, [compileResult, host]);
 
   return (
     <main className="mx-auto max-w-6xl p-6">
@@ -77,9 +137,9 @@ export function Chapter() {
       </Link>
       <h1 className="mt-2 text-2xl font-semibold">Chapter: {slug}</h1>
       <p className="mt-1 text-sm text-neutral-600">
-        Phase 1 playground. Every keystroke invokes the real{" "}
-        <code>go build</code> on the server and returns the real{" "}
-        <code>.wasm</code> (or the real compile error).
+        Phase 2. Every keystroke invokes the real <code>go build</code>; the{" "}
+        <b>run</b> button instantiates the resulting <code>.wasm</code> in{" "}
+        <code>wazero</code> with the capabilities you toggle.
       </p>
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -108,13 +168,6 @@ export function Chapter() {
                 <option value="reactor">reactor</option>
               </select>
             </label>
-            <button
-              className="ml-auto rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
-              onClick={() => void compile()}
-              disabled={pending}
-            >
-              {pending ? "compiling…" : "compile"}
-            </button>
           </div>
           <textarea
             className="h-96 w-full resize-none rounded border p-2 font-mono text-xs"
@@ -122,63 +175,135 @@ export function Chapter() {
             spellCheck={false}
             onChange={(e) => setSource(e.target.value)}
           />
+
+          <div className="mt-2 text-xs text-neutral-600">
+            {compiling && <span>compiling…</span>}
+            {compileError && (
+              <pre className="mt-1 whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-red-900">
+                {compileError}
+              </pre>
+            )}
+            {compileResult && !compileError && (
+              <div className="font-mono">
+                go {compileResult.goVersion} · {compileResult.target}/
+                {compileResult.buildMode} · exit {compileResult.exitCode} ·{" "}
+                {formatBytes(compileResult.size)} ·{" "}
+                {compileResult.durationMs} ms
+              </div>
+            )}
+            {compileResult?.stderr && (
+              <pre className="mt-1 whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
+                {compileResult.stderr}
+              </pre>
+            )}
+          </div>
         </section>
 
         <section className="flex flex-col">
-          <h2 className="mb-2 text-sm font-medium text-neutral-500">
-            compile output
+          <h2 className="mb-2 text-sm font-medium text-neutral-500">host</h2>
+          <div className="mb-2 flex flex-wrap gap-3 text-xs">
+            {(
+              [
+                ["allowStdout", "stdout"],
+                ["allowStderr", "stderr"],
+                ["allowClock", "clock"],
+                ["allowRandom", "random"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex items-center gap-1">
+                <input
+                  type="checkbox"
+                  checked={host[key]}
+                  onChange={(e) =>
+                    setHost((h) => ({ ...h, [key]: e.target.checked }))
+                  }
+                />
+                {label}
+              </label>
+            ))}
+            <button
+              className="ml-auto rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
+              onClick={() => void doRun()}
+              disabled={
+                running ||
+                compiling ||
+                !compileResult ||
+                compileResult.exitCode !== 0
+              }
+            >
+              {running ? "running…" : "run"}
+            </button>
+          </div>
+
+          <h2 className="mb-1 mt-2 text-sm font-medium text-neutral-500">
+            behavior
           </h2>
-          {error && (
-            <pre className="mb-2 whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-xs text-red-900">
-              {error}
+          {runError && (
+            <pre className="whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-xs text-red-900">
+              {runError}
             </pre>
           )}
-          {result && (
+          {runResult && (
             <div className="flex flex-col gap-2 text-xs">
-              <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 font-mono">
-                <dt className="text-neutral-500">go version</dt>
-                <dd>{result.goVersion}</dd>
-                <dt className="text-neutral-500">target</dt>
-                <dd>
-                  {result.target} / {result.buildMode}
-                </dd>
-                <dt className="text-neutral-500">exit code</dt>
-                <dd
-                  className={
-                    result.exitCode === 0 ? "text-green-700" : "text-red-700"
-                  }
-                >
-                  {result.exitCode}
-                </dd>
-                <dt className="text-neutral-500">size</dt>
-                <dd>{formatBytes(result.size)}</dd>
-                <dt className="text-neutral-500">duration</dt>
-                <dd>{result.durationMs} ms</dd>
-                <dt className="text-neutral-500">wasmId</dt>
-                <dd className="truncate">
-                  {result.wasmId ? (
-                    <a
-                      className="text-blue-600 underline"
-                      href={`/api/wasm/${result.wasmId}`}
-                    >
-                      {result.wasmId}
-                    </a>
-                  ) : (
-                    "—"
-                  )}
-                </dd>
-              </dl>
-              {result.stderr && (
-                <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
-                  {result.stderr}
-                </pre>
+              <div className="flex flex-wrap gap-3 font-mono">
+                <span>
+                  exit:{" "}
+                  <b
+                    className={
+                      runResult.exitCode === 0
+                        ? "text-green-700"
+                        : "text-red-700"
+                    }
+                  >
+                    {runResult.exitCode}
+                  </b>
+                </span>
+                {runResult.trapped && (
+                  <span className="text-red-700">
+                    trapped: {runResult.trapped}
+                  </span>
+                )}
+              </div>
+              {runResult.stdout && (
+                <div>
+                  <div className="text-neutral-500">stdout</div>
+                  <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
+                    {runResult.stdout}
+                  </pre>
+                </div>
               )}
-              {result.exitCode === 0 && !result.stderr && (
-                <p className="text-neutral-500 italic">
-                  (clean build — no stderr)
-                </p>
+              {runResult.stderr && (
+                <div>
+                  <div className="text-neutral-500">stderr</div>
+                  <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
+                    {runResult.stderr}
+                  </pre>
+                </div>
               )}
+              <div>
+                <div className="text-neutral-500">events</div>
+                <ol className="max-h-48 overflow-auto rounded border bg-neutral-50 p-2 font-mono">
+                  {runResult.events.map((ev, i) => (
+                    <li key={i} className="flex gap-2">
+                      <span className="w-14 text-neutral-400">
+                        {ev.offsetMs}ms
+                      </span>
+                      <span className="font-medium">{ev.kind}</span>
+                      {ev.payload && (
+                        <span className="text-neutral-600">
+                          {JSON.stringify(ev.payload)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </div>
             </div>
+          )}
+          {!runResult && !runError && !running && (
+            <p className="text-xs italic text-neutral-500">
+              click <b>run</b> after a successful compile
+            </p>
           )}
         </section>
       </div>

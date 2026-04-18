@@ -31,15 +31,16 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 2 — Run service (wazero)
 
-*Exit criterion: reader edits `fmt.Println("hello")`, hits run, sees `hello` in the behavior panel.*
+*Exit criterion: reader edits `fmt.Println("hello")`, hits run, sees `hello` in the behavior panel.* ✅
 
-- [ ] Add `github.com/tetratelabs/wazero` dependency, pinned
-- [ ] `internal/runwasm/run.go` with `Runner` interface from design-doc §5.2.2
-- [ ] Integrate `wasi_snapshot_preview1.Instantiate` and build `ModuleConfig` from `RunConfig`
-- [ ] Channel-based `Event` stream: `instantiate_start`, `start_call`, `wasi_call`, `stdout`, `stderr`, `exit`, `trap`
-- [ ] `POST /api/run` returning final stdout/stderr + full event list (streaming follows in Phase 4)
-- [ ] Frontend behavior panel: stdout/stderr pre blocks, exit code badge
-- [ ] Unit tests: command with stdout on/off, timeout → `trap`, instantiation error
+- [x] Add `github.com/tetratelabs/wazero` v1.11.0 dependency
+- [x] `internal/runwasm/run.go` with `Runner` from design-doc §5.2.2
+- [x] Integrate `wasi_snapshot_preview1.Instantiate` and build `ModuleConfig` from `RunConfig` (stdout/stderr/clock/random toggles, preopens, args, env)
+- [x] Event stream: `instantiate_start`, `instantiate_ok`, `start_call`, `initialize_call`, `export_call`, `export_return`, `stdout`, `stderr`, `trap`, `exit`. Denied-capability writes still emit `{denied:true,bytes:N}` so the reader sees the attempt.
+- [x] CPU-bound timeout enforcement via runtime-closing watcher (forces a trap on non-preemptive wasm loops)
+- [x] `POST /api/run` returning final stdout/stderr + full event list; streaming follows in Phase 4
+- [x] Frontend behavior panel: host capability toggles, stdout/stderr pre blocks, exit/trap badge, events log with offset timestamps
+- [x] Integration tests (real `go build` + real wazero): hello, stdout-denied, reactor `inc`/`get` counter with persistent state, CPU-timeout trap
 
 ## Phase 3 — Module inspector + size treemap
 

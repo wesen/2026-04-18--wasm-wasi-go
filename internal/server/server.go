@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 
 	"github.com/wesen/wasm-wasi-go-textbook/internal/compile"
+	"github.com/wesen/wasm-wasi-go-textbook/internal/runwasm"
 	"github.com/wesen/wasm-wasi-go-textbook/web"
 )
 
 type srv struct {
 	compiler *compile.Service
+	runner   *runwasm.Runner
 }
 
 func New() (http.Handler, error) {
@@ -19,7 +21,7 @@ func New() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &srv{compiler: compiler}
+	s := &srv{compiler: compiler, runner: runwasm.New()}
 
 	mux := http.NewServeMux()
 
@@ -28,6 +30,7 @@ func New() (http.Handler, error) {
 	})
 	mux.HandleFunc("POST /api/compile", s.handleCompile)
 	mux.HandleFunc("GET /api/wasm/{id}", s.handleWasmDownload)
+	mux.HandleFunc("POST /api/run", s.handleRun)
 
 	wasmExec := resolveWasmExecPath()
 	if wasmExec != "" {
