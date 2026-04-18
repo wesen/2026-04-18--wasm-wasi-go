@@ -15,3 +15,12 @@ Created ticket WWG-001; authored design-doc (§1–§11), investigation diary (s
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/reference/01-investigation-diary.md — Investigation diary with Prompt Context for every step
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/tasks.md — Implementation roadmap keyed to design-doc §8 phases
 
+
+## 2026-04-18
+
+Uploaded ticket bundle to reMarkable at /ai/2026/04/18/WWG-001/WWG-001 Interactive WASM WASI Go Textbook.pdf (verified via remarquee cloud ls).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/reference/01-investigation-diary.md — Diary steps 4 and 5 record the bookkeeping + upload (including xelatex pitfalls)
+

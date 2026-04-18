@@ -41,7 +41,18 @@ Set up the docmgr workspace before writing anything substantive, so the document
 
 ### Prompt Context
 
-**User prompt (verbatim):** "Create a new docmgr to create a wasm/wasi/go textbook. I am attaching the research we did on its structure.\n\nI want you to implement it so that the textbook is executing real go code real wasm real wasi. It shouldn't simulate anything.\n\nCreate a detailed analysis and implementation guide and upload i tot eh re markable tablet. Then add all the necessary tasks to the ticket.\n\nAs you work, commit at appropriate intervals and keep a diary."
+**User prompt (verbatim):**
+
+```
+Create a new docmgr to create a wasm/wasi/go textbook. I am attaching the research we did on its structure.
+
+I want you to implement it so that the textbook is executing real go code real wasm real wasi. It shouldn't simulate anything.
+
+Create a detailed analysis and implementation guide and upload i tot eh re markable tablet. Then add all the necessary tasks to the ticket.
+
+As you work, commit at appropriate intervals and keep a diary.
+```
+
 
 **Assistant interpretation:** Create a docmgr ticket for an interactive WASM/WASI/Go textbook, write a comprehensive analysis + implementation guide anchored to real-execution (Go toolchain + wazero + browser host), add tasks, commit as work progresses, and publish the bundle to reMarkable.
 
@@ -261,10 +272,145 @@ Design-doc sections and their length targets:
 | §10 Risks | untrusted exec, drift, wazero changes | Deployment-mode decisions |
 | §11 References | 7 URLs + internal | Traceability |
 
-## Step 4: Populate tasks.md and relate files
+## Step 4: Populate tasks.md and wire up bookkeeping
 
-(Pending — will be recorded when completed.)
+Turned design-doc §8 (the phased implementation plan) into a concrete `tasks.md` checklist, one checkbox per small demoable unit. Related the design-doc + diary to their supporting files via `docmgr doc relate`, wrote a changelog entry summarizing the ticket bundle, and ran `docmgr doctor`.
 
-## Step 5: Upload to reMarkable
+### Prompt Context
 
-(Pending — will be recorded when completed.)
+**User prompt (verbatim):** (see Step 1)
+
+**Assistant interpretation:** Translate the phased plan into trackable tasks, connect the docs to each other and to supporting files, and validate the ticket is consistent.
+
+**Inferred user intent:** The user explicitly asked to "add all the necessary tasks to the ticket" — so `tasks.md` has to be concrete enough to start from without re-reading the design-doc cover to cover.
+
+### What I did
+
+1. Wrote `tasks.md` with Phase 0 – Phase 9 + Deferred + Cross-cutting sections, each with explicit exit criteria.
+2. `docmgr doc relate` on design-doc → tasks.md + vocabulary.yaml; on diary → design-doc + tasks.md.
+3. `docmgr changelog update` with the creation summary and three `--file-note` relations.
+4. `docmgr doctor --ticket WWG-001 --stale-after 30` → "All checks passed."
+5. Committed as `9713c50 :memo: Create WWG-001 ticket with analysis, diary, and phased tasks`.
+
+### Why
+
+Tasks.md is the hand-off artifact for Phase 0 kickoff; the related-files graph is what lets future-me reconstruct "why is that file relevant to this design decision?" without replaying the conversation.
+
+### What worked
+
+Doctor passed clean on first try. Vocabulary-first setup from Step 1 paid off: no warnings about unknown topic slugs.
+
+### What didn't work
+
+N/A at this step.
+
+### What I learned
+
+Relating files early — not at the end — keeps the frontmatter's `RelatedFiles` accurate as the design evolves. A doc whose relations are added in a last-minute burst misses the "design decisions audited against" semantics that the relations are *for*.
+
+### What was tricky to build
+
+N/A — straightforward bookkeeping.
+
+### What warrants a second pair of eyes
+
+The task-level granularity in `tasks.md`. Each checkbox should be a 0.5–3 hour unit; a reviewer should scan for boxes that are secretly multi-day ("Part 1 — The shape of a module: Ch. 1.1–1.4" contains four independent chapters, for example).
+
+### What should be done in the future
+
+1. Before Phase 0 kickoff, split the mega-tasks in Phase 8 into one task per chapter.
+2. Consider adding dependency arrows in the TaskCreate system (the phases have a strict order).
+
+### Code review instructions
+
+1. Open `tasks.md` and verify each phase's exit criterion matches the design-doc §8 criterion.
+2. Open `changelog.md` and verify the commit hash in the latest entry exists in `git log --oneline`.
+
+### Technical details
+
+Changelog entry format (as written by docmgr):
+
+```
+### 2026-04-18T...Z
+- Created ticket WWG-001; authored design-doc (§1–§11), investigation diary (steps 1–3), and phased tasks.md covering phases 0–9. Extended vocabulary with wasm/wasi/go/interactive-docs/education/wazero/frontend topics.
+```
+
+## Step 5: Upload the bundle to reMarkable
+
+Bundled the four ticket documents (index, design-doc, diary, tasks) into a single PDF via `remarquee upload bundle` with a depth-2 ToC, and uploaded it to `/ai/2026/04/18/WWG-001`. Hit two small pandoc/xelatex pitfalls and fixed them.
+
+### Prompt Context
+
+**User prompt (verbatim):** (see Step 1)
+
+**Assistant interpretation:** Deliver the analysis to the reMarkable tablet so the user can read it away from the keyboard.
+
+**Inferred user intent:** The user explicitly asked to "upload i tot eh re markable tablet" — the book design is long-form, so delivery on a reading device matters.
+
+### What I did
+
+1. `remarquee status` → `ok`. `remarquee cloud account --non-interactive` → authenticated as `wesen@ruinwesen.com`.
+2. `remarquee upload bundle --dry-run …` — verified the layout, bundle name, remote dir, and ordering.
+3. First upload attempt failed with `pandoc failed: Error producing PDF. ! Undefined control sequence. l.1724 structure.\n`. Traced to a literal `\n` inside the verbatim user prompt in this diary — xelatex treats `\n` in non-code-block context as an unknown macro.
+4. Rewrote the verbatim prompt into a fenced code block with real newlines.
+5. Second attempt failed with `pandoc failed: ... withBinaryFile: does not exist`. Traced to the em dash (`—`) in `--name "WWG-001 — Interactive…"` interacting badly with remarquee's pandoc template or tmp-path handling.
+6. Re-ran with ASCII-only name `WWG-001 Interactive WASM WASI Go Textbook`; upload succeeded.
+7. `remarquee cloud ls /ai/2026/04/18/WWG-001 --long --non-interactive` confirmed `[f] WWG-001 Interactive WASM WASI Go Textbook`.
+
+### Why
+
+The reMarkable is the intended read-through surface; `remarquee bundle` produces a single PDF with clickable ToC which is what the user asked for ("upload it to the remarkable tablet").
+
+### What worked
+
+Manual diagnosis by running `pandoc combined.md -o out.pdf --pdf-engine=xelatex` against the concatenated markdown — that bypassed remarquee's wrapper and surfaced the "Missing character U+250C" warnings (harmless) plus confirmed the real source of the failure was the bundle name/title interaction.
+
+### What didn't work
+
+1. **Literal `\n` in markdown prose.** xelatex parses `\n` outside code blocks as a control sequence. Lesson: verbatim multi-line inputs go in fenced code blocks, not inline strings.
+2. **Em dashes in the `--name` argument.** Failure was silent at the pandoc layer (no PDF produced) and misleading at the remarquee layer ("withBinaryFile: does not exist" pointed at the output file, not the input). Stripping to ASCII fixed it. The diary + design-doc contents themselves still contain em dashes in prose — those render fine because pandoc handles them inline; only the outer filename path was the problem.
+
+### What I learned
+
+1. `remarquee upload bundle` failures mask the underlying pandoc stderr; a direct `pandoc combined.md -o out.pdf --pdf-engine=xelatex` reproduction is the fastest path to the real error.
+2. Bundle *filename* characters get a second pass through shell + tmp path logic that is pickier than the *content* character set. Keep the `--name` ASCII.
+
+### What was tricky to build
+
+Root-causing a two-layer failure (pandoc/xelatex → remarquee) when both layers swallowed the real stderr. Manual reproduction below the tool boundary broke the deadlock.
+
+### What warrants a second pair of eyes
+
+1. Verify the uploaded PDF renders the four-pane architecture diagram (§5.1) legibly on the reMarkable — those box-drawing characters (`┌`, `─`) produced "Missing character" warnings in xelatex even though the PDF built. If they show up as tofu on-device, we need a font fallback (DejaVu Sans Mono supports them).
+2. Consider switching `remarquee`'s default `--pdf-engine` to `lualatex` if box-drawing glyphs keep failing.
+
+### What should be done in the future
+
+1. Add a lint pass that flags `\n` (literal) outside code blocks before handing a doc to `remarquee`.
+2. Add a lint pass that flags non-ASCII in `--name` arguments.
+
+### Code review instructions
+
+1. Confirm `/ai/2026/04/18/WWG-001/WWG-001 Interactive WASM WASI Go Textbook.pdf` exists on-device and opens.
+2. Page through the ToC (should have 2-level depth per `--toc-depth 2`) and confirm §5.1 diagram renders cleanly.
+
+### Technical details
+
+Commands run:
+
+```bash
+remarquee status
+remarquee cloud account --non-interactive
+remarquee upload bundle --dry-run \
+  "$TICKET_DIR/index.md" \
+  "$TICKET_DIR/design-doc/01-…-implementation-guide.md" \
+  "$TICKET_DIR/reference/01-investigation-diary.md" \
+  "$TICKET_DIR/tasks.md" \
+  --name "WWG-001 Interactive WASM WASI Go Textbook" \
+  --remote-dir "/ai/2026/04/18/WWG-001" \
+  --toc-depth 2
+
+# Real upload — same command without --dry-run
+remarquee cloud ls /ai/2026/04/18/WWG-001 --long --non-interactive
+```
+
