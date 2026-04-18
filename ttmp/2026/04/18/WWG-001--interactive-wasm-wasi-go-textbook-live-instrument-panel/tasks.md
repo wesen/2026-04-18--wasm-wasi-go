@@ -1,0 +1,133 @@
+# Tasks
+
+Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering mirrors the phases in §8 of the design-doc. Each checkbox is a small, demoable unit; a phase ends when all its boxes are checked and the phase's exit criterion (in italics below) has been demonstrated in a browser.
+
+## Phase 0 — Project skeleton
+
+*Exit criterion: `./bin/textbook-server` boots and serves a placeholder "hello" page from the embedded SPA.*
+
+- [ ] `go mod init github.com/wesen/wasm-wasi-go-textbook` and pin `GOTOOLCHAIN=go1.24.x`
+- [ ] Create `cmd/textbook-server/main.go` that serves `:8080` with a single static page
+- [ ] Scaffold `web/` as Vite + React 18 + TypeScript + Tailwind + Monaco; add basic router with `/` and `/ch/:slug` placeholders
+- [ ] Add `go:generate` directive that runs `pnpm --dir web build` and `go:embed` the `web/dist/` output into the Go binary
+- [ ] Add `Makefile` targets: `build`, `build-web`, `build-server`, `run`, `dev` (Vite dev server + Go backend with proxy)
+- [ ] Probe `$(go env GOROOT)/lib/wasm/wasm_exec.js` at server startup and route `/assets/wasm_exec.js` to it
+- [ ] GitHub Actions: lint (golangci-lint), unit test, frontend typecheck + build
+- [ ] README with quickstart and development loop
+
+## Phase 1 — Compile service (real `go build`)
+
+*Exit criterion: reader types Go code in the browser and the backend returns a real `.wasm` (or a real compile error).*
+
+- [ ] `internal/compile/compile.go` implementing the `Service` interface from design-doc §5.2.1
+- [ ] Hash-based cache keyed on `{source, target, buildMode, goFlags, go version}`
+- [ ] Scratch-directory build: write `main.go` + minimal `go.mod` (module `textbook/user`), shell out to `go build -o out.wasm`
+- [ ] Wire `GOOS=wasip1 GOARCH=wasm` env for WASI target
+- [ ] Capture stderr verbatim and surface compile errors to the client
+- [ ] Resource limits: `context.WithTimeout` (30s), configurable memory cap, concurrent-build semaphore
+- [ ] Integration test: compile `fmt.Println("hi")` → `.wasm` nonzero
+- [ ] `POST /api/compile` handler returning `{wasmId, size, stderr, exitCode}`
+- [ ] Minimal frontend page: `<textarea>` → POST → show size + stderr
+
+## Phase 2 — Run service (wazero)
+
+*Exit criterion: reader edits `fmt.Println("hello")`, hits run, sees `hello` in the behavior panel.*
+
+- [ ] Add `github.com/tetratelabs/wazero` dependency, pinned
+- [ ] `internal/runwasm/run.go` with `Runner` interface from design-doc §5.2.2
+- [ ] Integrate `wasi_snapshot_preview1.Instantiate` and build `ModuleConfig` from `RunConfig`
+- [ ] Channel-based `Event` stream: `instantiate_start`, `start_call`, `wasi_call`, `stdout`, `stderr`, `exit`, `trap`
+- [ ] `POST /api/run` returning final stdout/stderr + full event list (streaming follows in Phase 4)
+- [ ] Frontend behavior panel: stdout/stderr pre blocks, exit code badge
+- [ ] Unit tests: command with stdout on/off, timeout → `trap`, instantiation error
+
+## Phase 3 — Module inspector + size treemap
+
+*Exit criterion: reader sees imports/exports + a size-by-package treemap that makes the Go runtime's dominance visible on every compile.*
+
+- [ ] `internal/wasminspect/inspect.go` — parse `.wasm` binary: sections, types, imports, exports, memories, globals, start, custom sections
+- [ ] `internal/sizemap/sizemap.go` — shell out to `go tool nm -sort size out.wasm`, attribute to packages, bucket runtime/*
+- [ ] `GET /api/wasm/:id/inspect` returning `Module` JSON
+- [ ] `GET /api/wasm/:id/sizemap` returning `[]Bucket`
+- [ ] React components: `<ModuleInspector>`, `<SizeTreemap>` (observable-plot or d3)
+- [ ] E2E: compile `hello` and verify treemap shows >95% runtime/*
+
+## Phase 4 — Event streaming + timeline
+
+*Exit criterion: reader sees a live timeline `instantiate_start → wasi_call{fd_write} → stdout → exit` on a single run.*
+
+- [ ] WebSocket upgrade at `/api/ws`; per-session message framing
+- [ ] Runner emits events over a channel; API layer forwards to WS client as typed JSON frames
+- [ ] Runner hooks: wazero function-listener on every call; WASI wrappers emit `wasi_call` with name + args summary
+- [ ] `<Timeline>` React component: horizontal strip, event kinds styled, tooltips with details
+- [ ] Throttle/coalesce `wasi_call{fd_write}` events that belong to the same stdout burst
+
+## Phase 5 — Capability toggles
+
+*Exit criterion: Chapter 2.1 ("ambient authority denied") works fully; un-ticking stdout stops output; granting a preopen unblocks file reads.*
+
+- [ ] `<HostPanel>`: toggles for stdout/stderr/clock/random, args/env editor, preopen editor (guest path + host path, read-only checkbox)
+- [ ] Wire host config changes to re-run (no recompile) path
+- [ ] `FSConfig` builder: per-preopen `WithDirMount` or `WithReadOnlyDirMount`
+- [ ] Sandboxed host-side scratch dir per session (LRU evict)
+- [ ] `<CapabilityMap>` visualization — lines appear only when granted
+- [ ] Content: Ch. 2.1, Ch. 2.2, Ch. 2.3 starter + invariants
+
+## Phase 6 — Reactor mode + persistent state
+
+*Exit criterion: Chapter 4.2 (persistent state reactor) works — `inc` returns 1, 2, 3 across separate invocations; switching to command mode destroys state.*
+
+- [ ] Compile service: add `BuildReactor` path (`-buildmode=c-shared`)
+- [ ] Runner: reactor path suppresses `_start`, invokes `_initialize`, keeps instance alive
+- [ ] Session registry: `map[instanceId]*wazero.Module`, TTL + LRU
+- [ ] `POST /api/invoke/:instanceId` for repeated export calls with typed params
+- [ ] Frontend: `<BuildModeSwitch>` (command ↔ reactor), `<ExportCallPanel>` with argument sliders/inputs
+- [ ] Validation: reject reactor config if `_start` is present; reject command config if `_initialize` is the only entry
+- [ ] Content: Ch. 4.1 (split), Ch. 4.2 (counter), Ch. 4.3 (CLI → reactor)
+
+## Phase 7 — `GOOS=js` in the browser
+
+*Exit criterion: Chapter 3.2 works — reader toggles target and sees imports flip from `wasi_snapshot_preview1.*` to `gojs.*`; DOM interop example runs.*
+
+- [ ] Compile service: `GOOS=js` path
+- [ ] Serve `wasm_exec.js` from `$(go env GOROOT)/lib/wasm/wasm_exec.js`
+- [ ] Frontend: js target dynamically imports `wasm_exec.js`, instantiates with `WebAssembly.instantiateStreaming`, runs via `new Go()`
+- [ ] Browser-side event capture: route stdout (console), `syscall/js` calls
+- [ ] DOM demo: `js.Global().Get("document").Call("getElementById", "out").Set("innerText", …)`
+- [ ] Content: Ch. 3.2 full; Ch. 6.5 case study (browser UI calling Wasm)
+
+## Phase 8 — Content (chapters 1–6)
+
+*Exit criterion: full 6-part book readable end-to-end with invariants passing in content CI.*
+
+- [ ] `internal/content` content registry interface (`meta.json`, `intro.md`, `starter.go`, `host.json`, `invariants.json`)
+- [ ] Part 1 — The shape of a module: Ch. 1.1–1.4
+- [ ] Part 2 — Hosts and capabilities: Ch. 2.1–2.3
+- [ ] Part 3 — Go in the sandbox: Ch. 3.1–3.4
+- [ ] Part 4 — Commands, reactors, embedding: Ch. 4.1–4.3 (+ 4.4 wasmimport symmetric direction)
+- [ ] Part 5 — Design constraints: Ch. 5.1 (size), Ch. 5.2 (startup), Ch. 5.3 (wrong mental models)
+- [ ] Part 6 — Case studies: Ch. 6.1 calculator, 6.2 markdown, 6.3 CLI command, 6.4 library reactor, 6.5 browser UI, 6.6 bad-fit example
+- [ ] Content CI job running invariants against current Go toolchain nightly
+
+## Phase 9 — Polish
+
+*Exit criterion: public-ready.*
+
+- [ ] Keyboard navigation (arrow keys for chapter, ctrl+enter to rerun, etc.)
+- [ ] Shareable URLs: serialize source + target + buildMode + host config into URL hash
+- [ ] "Fork this example" button producing a stable URL
+- [ ] Accessibility pass (focus rings, ARIA for timeline, high-contrast mode)
+- [ ] Footer surfacing toolchain versions (Go, wazero) that produced the current artifact
+
+## Phase 10+ — Deferred
+
+- [ ] WASI preview 2 / component-model chapter (open question §10.3.1)
+- [ ] TinyGo optional toolchain + size comparison
+- [ ] Hosted multi-user deployment with proper isolation (gVisor/Firecracker)
+- [ ] i18n
+
+## Cross-cutting
+
+- [ ] Test strategy per design-doc §9 — content invariants, runner tests, frontend tests, manual per-phase demos
+- [ ] Risks per design-doc §10 acknowledged in the README
+- [ ] All external claims anchored in design-doc §11 references

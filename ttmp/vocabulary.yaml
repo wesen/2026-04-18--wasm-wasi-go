@@ -5,6 +5,20 @@ topics:
       description: Backend services
     - slug: websocket
       description: WebSocket lifecycle & events
+    - slug: wasm
+      description: WebAssembly modules, ABI, instantiation
+    - slug: wasi
+      description: WebAssembly System Interface (wasip1/wasip2) capabilities and hosts
+    - slug: go
+      description: Go language, toolchain, runtime, and compilation targets
+    - slug: interactive-docs
+      description: Bret-Victor-style interactive/executable explanatory documents
+    - slug: education
+      description: Teaching materials, tutorials, textbooks, and pedagogy
+    - slug: wazero
+      description: wazero pure-Go WebAssembly runtime
+    - slug: frontend
+      description: Frontend UI, React/Vite, web application surfaces
 docTypes:
     - slug: design-doc
       description: Structured rationale and architecture notes

@@ -1,0 +1,17 @@
+# Changelog
+
+## 2026-04-18
+
+- Initial workspace created
+
+
+## 2026-04-18
+
+Created ticket WWG-001; authored design-doc (§1–§11), investigation diary (steps 1–3), and phased tasks.md covering phases 0–9. Extended vocabulary with wasm/wasi/go/interactive-docs/education/wazero/frontend topics.
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/design-doc/01-wasm-wasi-go-interactive-textbook-analysis-and-implementation-guide.md — Primary analysis and implementation guide
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/reference/01-investigation-diary.md — Investigation diary with Prompt Context for every step
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/tasks.md — Implementation roadmap keyed to design-doc §8 phases
+
