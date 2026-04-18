@@ -17,17 +17,17 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 1 — Compile service (real `go build`)
 
-*Exit criterion: reader types Go code in the browser and the backend returns a real `.wasm` (or a real compile error).*
+*Exit criterion: reader types Go code in the browser and the backend returns a real `.wasm` (or a real compile error).* ✅
 
-- [ ] `internal/compile/compile.go` implementing the `Service` interface from design-doc §5.2.1
-- [ ] Hash-based cache keyed on `{source, target, buildMode, goFlags, go version}`
-- [ ] Scratch-directory build: write `main.go` + minimal `go.mod` (module `textbook/user`), shell out to `go build -o out.wasm`
-- [ ] Wire `GOOS=wasip1 GOARCH=wasm` env for WASI target
-- [ ] Capture stderr verbatim and surface compile errors to the client
-- [ ] Resource limits: `context.WithTimeout` (30s), configurable memory cap, concurrent-build semaphore
-- [ ] Integration test: compile `fmt.Println("hi")` → `.wasm` nonzero
-- [ ] `POST /api/compile` handler returning `{wasmId, size, stderr, exitCode}`
-- [ ] Minimal frontend page: `<textarea>` → POST → show size + stderr
+- [x] `internal/compile/compile.go` implementing the `Service` interface from design-doc §5.2.1
+- [x] Hash-based cache keyed on `{source, target, buildMode, goFlags, go version}` (sha256 → 32 hex chars)
+- [x] Scratch-directory build: write `main.go` + minimal `go.mod` (module `textbook/user`), shell out to `go build -o out.wasm`
+- [x] Wire `GOOS=wasip1 GOARCH=wasm` env for WASI target (and `GOOS=js` path wired; exercised in Phase 7)
+- [x] Capture stderr verbatim and surface compile errors to the client (folded stdout+stderr)
+- [x] Resource limits: `context.WithTimeout` (default 30s), concurrent-build semaphore (defaults to `runtime.NumCPU()`); memory cap via cgroup is Phase 10 deployment work
+- [x] Integration test: compile `fmt.Println("hi")` → `.wasm` nonzero; plus compile-error, cache, timeout, reactor-with-`//go:wasmexport` tests
+- [x] `POST /api/compile` handler returning `{wasmId, size, stderr, exitCode, target, buildMode, durationMs, goVersion}`; `GET /api/wasm/:id` downloads the raw bytes
+- [x] Minimal frontend page: Chapter playground with target + buildMode selectors, debounced recompile, compile output panel
 
 ## Phase 2 — Run service (wazero)
 

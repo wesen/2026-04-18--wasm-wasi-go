@@ -6,16 +6,28 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/wesen/wasm-wasi-go-textbook/internal/compile"
 	"github.com/wesen/wasm-wasi-go-textbook/web"
 )
 
+type srv struct {
+	compiler *compile.Service
+}
+
 func New() (http.Handler, error) {
+	compiler, err := compile.New(compile.Options{})
+	if err != nil {
+		return nil, err
+	}
+	s := &srv{compiler: compiler}
+
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "goVersion": compiler.GoVersion()})
 	})
+	mux.HandleFunc("POST /api/compile", s.handleCompile)
+	mux.HandleFunc("GET /api/wasm/{id}", s.handleWasmDownload)
 
 	wasmExec := resolveWasmExecPath()
 	if wasmExec != "" {

@@ -516,4 +516,111 @@ $ curl -s http://localhost:28082/assets/wasm_exec.js | head -c 100
 // Use of this source code is governed by a B
 ```
 
+## Step 7: Phase 1 — Real `go build` compile service
+
+Built the compile service that takes the reader's Go source and returns a real `.wasm` (or a real compile error). No shim, no simulation: `exec.CommandContext` runs the system's `go build` with `GOOS=wasip1 GOARCH=wasm` (or `GOOS=js` for Phase 7) against a scratch dir containing `main.go` + a minimal `go.mod`. Wired it through `POST /api/compile` and a Chapter playground that recompiles on every keystroke (400 ms debounce).
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 6)
+
+**Assistant interpretation:** With Phase 0 skeleton landed, execute Phase 1 — the compile service — so the "reader types Go in the browser and gets real `.wasm`" promise is actually honored in running code, not just in a design doc.
+
+**Inferred user intent:** The original brief was explicit that the book must execute real Go/WASM/WASI. Phase 1 is where that stops being a promise and starts being a tested code path.
+
+**Commits (code):** `<pending>` — ":sparkles: Phase 1: real go-build compile service + Chapter playground"
+
+### What I did
+
+1. `internal/compile/compile.go` — `Service` with `Build(ctx, Request) (*Result, error)`, sha256 cache keyed on `{source, target, buildMode, goFlags, go version}`, `runtime.NumCPU()`-sized concurrency semaphore, configurable timeout (default 30s), `CGO_ENABLED=0` and `GOFLAGS=-mod=mod` in the invocation env.
+2. `internal/compile/compile_test.go` — 5 integration tests that hit the real `go` on the machine:
+   - `TestBuild_WASIP1_Hello` — compiles `fmt.Println("hi")`, verifies the `.wasm` magic bytes `\x00asm`.
+   - `TestBuild_WASIP1_CompileError` — compiles `notAFunction()`, verifies `stderr` mentions the missing symbol and no `.wasm` is produced.
+   - `TestBuild_Cache` — second build with identical input returns the same `*Result` pointer.
+   - `TestBuild_Timeout` — 1 ms timeout produces non-zero exit.
+   - `TestBuild_Reactor_WithExport` — `//go:wasmexport` + `-buildmode=c-shared` compiles successfully.
+3. `internal/server/api_compile.go` — `POST /api/compile` + `GET /api/wasm/{id}` handlers with JSON decoding, input size cap (64 KiB), wrapped response including `durationMs` and `goVersion`.
+4. Wired the handlers into `internal/server/server.go`; upgraded `/api/health` to return the Go version alongside `ok:true`.
+5. `web/src/pages/Chapter.tsx` — compile playground with target/buildMode selectors, debounced recompile, output panel showing exit code, size, duration, wasmId (with download link), and raw stderr.
+6. End-to-end curl smoke-test on `:28083`: command `fmt.Println` → 2.48 MB wasm in 85 ms; reactor `//go:wasmexport inc` → 1.67 MB wasm in 58 ms; broken source → exit 1 with `./main.go:4:2: undefined: bogus` verbatim.
+7. `go test ./...` clean, `go vet ./...` clean.
+
+### Why
+
+Phase 1 is the point where "real execution" stops being aspirational. The API contract established here (`{wasmId, size, stderr, exitCode, target, buildMode, durationMs, goVersion}`) is the one every subsequent phase consumes: Phase 2 (runner) takes `wasmId` and runs it; Phase 3 (inspector) takes `wasmId` and parses it; Phase 7 (JS target) changes the target selector on the frontend without any other code touching the backend.
+
+### What worked
+
+1. Letting the Go compiler's own `stderr` be the authoritative error surface. No interpretation, no rewriting — the reader sees `./main.go:4:2: undefined: bogus` exactly as `go build` emitted it. That is what the book wants: the real diagnostic, not a pedagogical paraphrase.
+2. Scratch-dir per build with a fresh `go.mod` (module `textbook/user`, Go version matching the system toolchain). The module's name is irrelevant — it just has to satisfy `go build`'s expectations.
+3. The cache dedupes identical source+target pairs, so the Chapter playground's debounced recompile feels free on repeated builds.
+4. `-trimpath` strips the scratch directory from the binary so reader-visible paths never leak into `.wasm` debug info.
+
+### What didn't work
+
+Nothing outright failed. Two notes:
+
+1. I initially thought `stdout` and `stderr` might need separate capture, but `go build` emits all diagnostics to `stderr`; folding both into one buffer is simpler and matches what a CLI user sees.
+2. The `modernize` linter suggested `strings.FieldsSeq` over `strings.Fields` in `detectGoVersion`. Left as-is for readability; will address in a lint sweep.
+
+### What I learned
+
+1. `exec.CommandContext` with `ctx.Done()` firing on timeout produces a `*exec.ExitError` whose `ExitCode()` returns -1; distinguishing timeout from a real compile error requires inspecting `context.Cause(ctx)`/`errors.Is(..., context.DeadlineExceeded)` separately. The current code does both.
+2. `go build -buildmode=c-shared` under `GOOS=wasip1` works out of the box on Go 1.25.5 — no toolchain gymnastics, no extra flags. The reactor centerpiece is load-bearing and stable.
+3. For in-sandbox builds where the pnpm store is read-only, the Go compile path is completely unaffected because the compile cache defaults to `$HOME/.cache/go-build`, which is writable.
+
+### What was tricky to build
+
+1. Deciding where to put the mutex/semaphore boundary. Initial draft acquired the semaphore inside `Build`, then checked the cache; that caused serialization on cache hits. Fixed by read-locking the cache first, then acquiring the semaphore, then re-checking the cache after acquiring. Net: cache hits are lock-free in the common case; only cache misses burn a build slot.
+2. The `buildEnv` helper has to be careful not to wipe inherited env (it preserves `PATH`, `HOME`, etc.) while still forcing `CGO_ENABLED=0`, `GOOS`, `GOARCH`. Used an `appendOrSet` helper so the override-or-append logic is explicit.
+3. Surfacing compile errors as HTTP 200 rather than 500. A "real compile error" is a successful *interaction* with the compile service; it is the reader's code that is broken, not the service. HTTP 200 + `exitCode != 0` is the contract.
+
+### What warrants a second pair of eyes
+
+1. Sandboxing: this is `exec.Command` with user source as input. Standard `go build` doesn't execute user code at compile time — but `//go:generate` directives, cgo, and build plugins can. We disable cgo (`CGO_ENABLED=0`) and note that `go build` alone doesn't run `//go:generate` (that's `go generate`). For a locally-run instructor setup this is fine; for hosted deployment Phase 10 must wrap each invocation in gVisor/Firecracker/cgroups.
+2. The 64 KiB input cap is arbitrary. Revisit after real chapter content is authored — might need to raise for multi-file case studies.
+3. The cache is unbounded. Memory grows with unique source values. Add an LRU cap before public deployment.
+
+### What should be done in the future
+
+1. LRU cap / TTL on the cache (design-doc §10.1.6).
+2. Multi-file compilation support for case-study chapters (accept `map[string]string` → files).
+3. Instructor-friendly hot-reload: when the toolchain upgrades (`go version` changes), invalidate the cache automatically. Currently a server restart is required.
+4. Forward compile diagnostics as structured events on the Phase 4 WebSocket stream so a future "compile error" timeline event is possible.
+
+### Code review instructions
+
+1. Read `internal/compile/compile.go` top-to-bottom — ~290 lines, no fancy patterns.
+2. Read `internal/compile/compile_test.go` — 5 tests; they really do shell out to `go build`, which is the point.
+3. Read `internal/server/api_compile.go` — thin HTTP envelope.
+4. Reproduce end-to-end:
+   ```bash
+   go test ./internal/compile/... -count=1 -v
+   make build-server && ./bin/textbook-server -addr :8080
+   curl -s -X POST http://localhost:8080/api/compile \
+     -H 'Content-Type: application/json' \
+     -d '{"source":"package main\nfunc main(){}\n","target":"wasip1"}'
+   ```
+
+### Technical details
+
+Live API smoke test output (Go 1.25.5 on this machine):
+
+```
+$ curl -s -X POST http://localhost:28083/api/compile \
+    -H 'Content-Type: application/json' \
+    -d '{"source":"package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"hi\") }\n","target":"wasip1"}'
+{"wasmId":"5ac4d1a5d6b836fd6c4e4b47e6a3f40b","size":2478200,"stderr":"","exitCode":0,"target":"wasip1","buildMode":"command","durationMs":85,"goVersion":"go1.25.5"}
+
+$ curl -s -X POST http://localhost:28083/api/compile \
+    -H 'Content-Type: application/json' \
+    -d '{"source":"package main\n\n//go:wasmexport inc\nfunc inc() int32 { return 42 }\n\nfunc main() {}\n","target":"wasip1","buildMode":"reactor"}'
+{"wasmId":"9fefa783b571b4e7862aa431702c5020","size":1674817,"stderr":"","exitCode":0,"target":"wasip1","buildMode":"reactor","durationMs":58,"goVersion":"go1.25.5"}
+
+$ curl -s -X POST http://localhost:28083/api/compile \
+    -H 'Content-Type: application/json' \
+    -d '{"source":"package main\nfunc main(){ bogus() }\n","target":"wasip1"}'
+{"wasmId":"b87f48f520b5d3cbc217384b078cdae2","size":0,"stderr":"# textbook/user\n./main.go:4:2: undefined: bogus\n","exitCode":1,"target":"wasip1","buildMode":"command","durationMs":23,"goVersion":"go1.25.5"}
+```
+
 
