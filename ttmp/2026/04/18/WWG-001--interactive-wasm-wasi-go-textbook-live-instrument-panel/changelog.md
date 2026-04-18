@@ -91,3 +91,12 @@ Phase 6 landed: runwasm.Instance + internal/instances.Registry keep reactor modu
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/api_instance.go — Instance HTTP handlers
 
+
+## 2026-04-18
+
+Phase 7 landed: GOOS=js compiles + inspects (20 gojs imports, run/mem/resume/getsp exports) and runs in the browser via wasm_exec.js. Same <Timeline> renders both hosts (commit 661da68).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/web/src/browserRun.ts — Browser runner
+

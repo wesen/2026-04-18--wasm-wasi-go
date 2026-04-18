@@ -38,18 +38,23 @@ RelatedFiles:
       Note: Per-package attribution via name section (commit 3066318)
     - Path: internal/wasminspect/inspect.go
       Note: Section parser + wazero introspection (commit 3066318)
+    - Path: internal/wasminspect/inspect_test.go
+      Note: gojs-vs-wasi_snapshot_preview1 import test (commit 661da68)
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/design-doc/01-wasm-wasi-go-interactive-textbook-analysis-and-implementation-guide.md
       Note: Design decisions audited against the real-execution constraint
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/tasks.md
       Note: Tasks mirror design-doc phases 0-9
     - Path: web/embed.go
       Note: go:embed of the built SPA (commit e9b7de7)
+    - Path: web/src/browserRun.ts
+      Note: Browser-native wasm_exec.js runner (commit 661da68)
 ExternalSources: []
 Summary: Chronological investigation diary for WWG-001. Captures how the Victor-style textbook brief was turned into an evidence-anchored design, which facts were verified, what tradeoffs were considered, and how future steps should pick up.
 LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 
