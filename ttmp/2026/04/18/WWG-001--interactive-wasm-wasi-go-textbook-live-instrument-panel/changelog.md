@@ -100,3 +100,12 @@ Phase 7 landed: GOOS=js compiles + inspects (20 gojs imports, run/mem/resume/get
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/web/src/browserRun.ts — Browser runner
 
+
+## 2026-04-18
+
+Phase 8 landed: content registry + first 3 centerpiece chapters (1.1, 2.1, 4.2). TestChapters_InvariantsHold compiles+runs each chapter; reactor invariants assert [1,2,3,3]. GET /api/chapters endpoint; frontend ToC + Chapter page load from it (commit 415e674).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/content/chapters — Three authored chapters
+
