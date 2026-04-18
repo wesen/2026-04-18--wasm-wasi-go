@@ -1,0 +1,7 @@
+{
+  "slug": "4-2-persistent-reactor",
+  "title": "4.2 — Persistent state in a reactor",
+  "part": 4,
+  "order": 2,
+  "summary": "A reactor isn't a process. It's a library the host keeps around and calls into, and its state survives between calls."
+}

@@ -1,0 +1,7 @@
+{
+  "slug": "1-1-smallest-module",
+  "title": "1.1 — The smallest module",
+  "part": 1,
+  "order": 1,
+  "summary": "A one-line Go program compiled for wasip1. The binary is not tiny; that's where the lesson starts."
+}

@@ -123,9 +123,33 @@ func main() {
 }
 `;
 
+type ChapterBundle = {
+  meta: {
+    slug: string;
+    title: string;
+    part: number;
+    order: number;
+    summary: string;
+  };
+  introMd: string;
+  starterGo: string;
+  host: {
+    target: Target;
+    buildMode: BuildMode;
+    allowStdout: boolean;
+    allowStderr: boolean;
+    allowClock: boolean;
+    allowRandom: boolean;
+    args?: string[];
+    env?: Record<string, string>;
+    preopens?: Preopen[];
+  };
+};
+
 export function Chapter() {
   const { slug } = useParams();
 
+  const [bundle, setBundle] = useState<ChapterBundle | null>(null);
   const [source, setSource] = useState<string>(DEFAULT_SOURCE);
   const [target, setTarget] = useState<Target>("wasip1");
   const [buildMode, setBuildMode] = useState<BuildMode>("command");
@@ -138,6 +162,39 @@ export function Chapter() {
     env: {},
     preopens: [],
   });
+
+  // Load the chapter bundle on slug change. If the slug is unknown, keep the
+  // default starter so the page degrades to a free playground.
+  useEffect(() => {
+    if (!slug) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await fetch(`/api/chapters/${slug}`);
+        if (!r.ok) return;
+        const j = (await r.json()) as ChapterBundle;
+        if (cancelled) return;
+        setBundle(j);
+        setSource(j.starterGo);
+        setTarget(j.host.target);
+        setBuildMode(j.host.buildMode);
+        setHost({
+          allowStdout: j.host.allowStdout,
+          allowStderr: j.host.allowStderr,
+          allowClock: j.host.allowClock,
+          allowRandom: j.host.allowRandom,
+          args: j.host.args ?? [],
+          env: j.host.env ?? {},
+          preopens: j.host.preopens ?? [],
+        });
+      } catch {
+        /* fall back to the default playground */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [slug]);
 
   const [compileResult, setCompileResult] = useState<CompileResponse | null>(
     null,
@@ -403,13 +460,22 @@ export function Chapter() {
       <Link to="/" className="text-sm text-blue-600 underline">
         &larr; Table of contents
       </Link>
-      <h1 className="mt-2 text-2xl font-semibold">Chapter: {slug}</h1>
-      <p className="mt-1 text-sm text-neutral-600">
-        Phase 7. Compile is real <code>go build</code>. Under{" "}
-        <code>wasip1</code>, run streams live events from{" "}
-        <code>wazero</code>; under <code>js</code>, the module is instantiated
-        in this browser tab via the Go-bundled <code>wasm_exec.js</code>.
-      </p>
+      <h1 className="mt-2 text-2xl font-semibold">
+        {bundle ? bundle.meta.title : `Chapter: ${slug}`}
+      </h1>
+      {bundle?.meta.summary && (
+        <p className="mt-1 text-sm text-neutral-600">{bundle.meta.summary}</p>
+      )}
+      {bundle?.introMd && (
+        <details className="mt-2 text-sm text-neutral-700">
+          <summary className="cursor-pointer text-neutral-500">
+            show/hide intro
+          </summary>
+          <div className="mt-2 whitespace-pre-wrap rounded border border-dashed border-neutral-300 bg-neutral-50 p-3 font-serif">
+            {bundle.introMd}
+          </div>
+        </details>
+      )}
       <div className="mt-2 rounded border border-dashed border-neutral-300 bg-neutral-50 p-2 text-xs font-mono">
         <span className="text-neutral-500">DOM sink · </span>
         <span id="textbook-dom">(js/wasm can write here via syscall/js)</span>

@@ -1321,3 +1321,117 @@ totalBytes: 2,478,199
 ```
 
 Two hosts, two lifecycle protocols (`run(instance)` vs. auto-`_start`), two completely different import surfaces. No simulation — both are real Go 1.25.5 `go build` outputs inspected by parsing the wasm binary directly.
+
+## Step 14: Phase 8 — Content registry + first chapters
+
+Shipped the content registry and authored the three centerpiece chapters (1.1 smallest module, 2.1 ambient authority, 4.2 persistent reactor). Every chapter carries an `invariants.json` that gets exercised in CI — if the Go toolchain regresses on `//go:wasmexport` or changes the reactor's symbol layout, the specific chapter that no longer teaches truth will fail a real compile+run assertion, by name.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 13)
+
+**Assistant interpretation:** Execute Phase 8 — turn the Phase 0–7 infrastructure into an authored book. Build the content registry, author the three chapters that exercise the major primitives (command, capability, reactor), and lock their pedagogical claims to tested invariants.
+
+**Inferred user intent:** Every phase so far added a runtime capability; Phase 8 is the first phase that makes the book *be a book* rather than a playground. And the invariants-as-tests mechanism is how the book stays true over time.
+
+**Commit (code):** `<pending>` — ":sparkles: Phase 8: content registry + first three centerpiece chapters"
+
+### What I did
+
+1. **`internal/content` package.** `embed.FS` holds `chapters/*/` (meta.json, intro.md, starter.go, host.json, invariants.json). `Load` reads and sorts by (Part, Order). `BuildIndex` returns a compact frontend view. `BySlug` for per-chapter lookup.
+2. **`internal/content/content_test.go`.** `TestChapters_InvariantsHold` walks every chapter: real `go build` via the compile service, inspect for expected exports/imports/size, and either a command run (stdout/exit assertions) or a reactor session (expected exports + invoke-return sequence). The test compiles and runs every authored chapter on every test invocation.
+3. **Three authored chapters:**
+   - `1-1-smallest-module` — `fmt.Println("hello from wasm")`. Invariants: `_start`+`memory` exports, `wasi_snapshot_preview1` imports, 1–4 MB, stdout contains "hello from wasm", exit 0.
+   - `2-1-ambient-authority` — `os.ReadFile("/data/hello.txt")`. Invariants: stdout contains `READ FAILED`, stdout absent of `READ OK` (because the chapter's default host has no preopens; the reader unlocks success by adding one).
+   - `4-2-persistent-reactor` — `//go:wasmexport inc`/`get`. Invariants: reactor exports `inc`+`get`; four independent invokes return `[1]`, `[2]`, `[3]`, `[3]`.
+4. **Server**: `GET /api/chapters` (index), `GET /api/chapters/{slug}` (bundle with intro markdown + starter + host defaults).
+5. **Frontend**: `<TableOfContents>` lists chapters from the API, grouped by Part. `<Chapter>` loads from `/api/chapters/{slug}` on mount and resets source/target/buildMode/host to the chapter's defaults; unknown slugs fall back to the free playground. Chapter header now shows the chapter title + summary + a collapsible intro markdown block.
+
+### Why
+
+Phases 0–7 proved "this system can teach every pedagogical primitive the book needs." Phase 8 is where "can" starts becoming "does." The three chapters aren't an exhaustive book but they are the three that exercise the three primitive categories — command + capability + reactor — and lock them to invariants so the book doesn't silently rot.
+
+### What worked
+
+1. **Invariants-as-tests.** A chapter's `invariants.json` is read once by `Load`, passed straight to the test without duplication, and asserted against a real compile+run. A future toolchain that drops `fmt.Println("hi")` size below 1 MB will fail `1-1-smallest-module/minBytes` with a named, actionable failure — not a silent prose rot.
+2. **`embed.FS` of chapter dirs.** `//go:embed chapters` bundles everything into the `textbook-server` binary. No external assets at runtime; same deploy story as Phase 0.
+3. **Reusing the `HostDefaults`/`Invariants` JSON shape directly from the frontend's `HostConfig`.** Chapter authoring feels like filling in a form; `host.json` round-trips through the same `POST /api/run/stream` shape the reader's edits would send.
+4. **Chapter 2.1's invariants capture the pedagogy in the negative.** `runExpectStdoutAbsent: "READ OK"` ensures the denied state is what the chapter starts in — if a future change lets the read succeed by default, the invariant fires and the chapter author has to decide whether to update the lesson.
+
+### What didn't work
+
+Nothing hard-broke. One note:
+
+1. **`starter.go` files are Go source.** When placed alongside the embedded FS, each `starter.go` becomes its own Go package under `internal/content/chapters/*/`. `go build ./...` compiles them too — they happen to be valid Go, so it works, but the test output includes `[no test files]` lines for each chapter package. Acceptable noise; an alternative (renaming to `starter.go.txt`) would cost pedagogical fidelity (readers inspecting the repo wouldn't see syntax-highlighted Go). Kept.
+
+### What I learned
+
+1. Go's `embed.FS` + `fs.ReadDir` with a per-chapter dir-walk is the cleanest authoring model I've seen. Authors get one directory per chapter, drop in five files, and the registry picks them up without registration code.
+2. Coupling `host.json` to the frontend's request shape means I didn't have to invent a translation layer. Chapter authors think in terms of what the reader will see.
+3. The reactor-invariant shape (`reactorInvokeReturns: [{name, params, expect: [i64]}]`) works for every nullary-int32 export. Once we need byte-slice / string exports (case-study chapters), we'll extend the assertion shape.
+
+### What was tricky to build
+
+1. **Getting the Go embed pattern right.** First draft used `//go:embed chapters/*` which didn't recurse deeply enough. Settled on `//go:embed chapters` (directory embed), then `fs.ReadDir` for traversal. Works.
+2. **Keeping the Chapter page's state machine sane across slug changes.** The load effect needs to reset source, target, buildMode, and host all at once, and the existing compile/run machinery has to re-trigger. Achieved via a single effect that fires on `[slug]`; the existing `[source]` debounce kicks in for the recompile.
+3. **Deciding where `invariants.json` lives logically.** I put it in the chapter dir so authors see it next to the thing it asserts. The test parses it but doesn't ship it to the frontend (the reader has no use for it during iteration). `Chapter.Invariants` has `json:"-"` so the per-chapter HTTP endpoint doesn't leak assertion data.
+
+### What warrants a second pair of eyes
+
+1. The chapter directory names double as slugs. If anyone renames `4-2-persistent-reactor` → `4-2-reactor-counter`, bookmarks + the ToC break. A `slug` field in `meta.json` is already supported as an override; consider flagging rename PRs.
+2. The three chapters stay in lock-step with the runner's behavior (size bounds, exports list). If Go 1.26 changes either, the failure messages are clear enough, but consider whether every invariant should be `>=` / `<=` or exact. Currently mixed — exports are exact, sizes are ranges.
+3. `starter.go` files are source. If a chapter needs helper packages (multi-file compilation), the compile service currently only accepts a single source file. Works for every chapter we've authored; revisit for case studies.
+
+### What should be done in the future
+
+1. Author the remaining ~19 chapters by following the same pattern. Ch. 3.1 (runtime weight) needs no new infra — it just sets stronger size bounds. Ch. 3.2 (js-vs-wasip1) needs a chapter with `target: "js"` and different expected imports. Ch. 3.4 (goroutines under reentry) is the only one that needs new runtime capability.
+2. GitHub Actions "content CI" job running the invariants test against `go@latest` nightly.
+3. Multi-file starter support for case-study chapters (calculator, markdown parser). Probably: `starter.go` + optional `starter_helpers.go` / etc.
+
+### Code review instructions
+
+1. `internal/content/content.go` — ~160 lines; public surface is `Load`, `BuildIndex`, `BySlug`.
+2. `internal/content/chapters/*/` — five files per chapter. The invariants file is the most important one.
+3. `internal/content/content_test.go` — `TestChapters_InvariantsHold` is the regression gate.
+4. `internal/server/api_chapters.go` — thin HTTP wrapper.
+5. `web/src/pages/TableOfContents.tsx` — loads the index; groups by Part.
+6. `web/src/pages/Chapter.tsx` — adds the `/api/chapters/{slug}` load effect and the intro-markdown section.
+7. Reproduce:
+   ```bash
+   go test -timeout 180s -count=1 ./internal/content/ -v
+   make build-server && ./bin/textbook-server -addr :8080
+   curl -s localhost:8080/api/chapters | jq .
+   curl -s localhost:8080/api/chapters/4-2-persistent-reactor | jq .meta
+   ```
+
+### Technical details
+
+Invariants file format (from `4-2-persistent-reactor/invariants.json`):
+
+```json
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["inc", "get"],
+  "reactorInvokeReturns": [
+    {"name": "inc", "expect": [1]},
+    {"name": "inc", "expect": [2]},
+    {"name": "inc", "expect": [3]},
+    {"name": "get", "expect": [3]}
+  ]
+}
+```
+
+Test transcript:
+
+```
+=== RUN   TestChapters_InvariantsHold
+=== RUN   TestChapters_InvariantsHold/1-1-smallest-module
+=== RUN   TestChapters_InvariantsHold/2-1-ambient-authority
+=== RUN   TestChapters_InvariantsHold/4-2-persistent-reactor
+--- PASS: TestChapters_InvariantsHold (4.14s)
+    --- PASS: TestChapters_InvariantsHold/1-1-smallest-module (1.52s)
+    --- PASS: TestChapters_InvariantsHold/2-1-ambient-authority (1.58s)
+    --- PASS: TestChapters_InvariantsHold/4-2-persistent-reactor (1.04s)
+PASS
+```

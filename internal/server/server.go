@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/wesen/wasm-wasi-go-textbook/internal/compile"
+	"github.com/wesen/wasm-wasi-go-textbook/internal/content"
 	"github.com/wesen/wasm-wasi-go-textbook/internal/instances"
 	"github.com/wesen/wasm-wasi-go-textbook/internal/runwasm"
 	"github.com/wesen/wasm-wasi-go-textbook/web"
@@ -16,6 +17,7 @@ type srv struct {
 	compiler  *compile.Service
 	runner    *runwasm.Runner
 	instances *instances.Registry
+	chapters  []*content.Chapter
 }
 
 func New() (http.Handler, error) {
@@ -23,10 +25,15 @@ func New() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	chapters, err := content.Load()
+	if err != nil {
+		return nil, err
+	}
 	s := &srv{
 		compiler:  compiler,
 		runner:    runwasm.New(),
 		instances: instances.New(instances.Options{}),
+		chapters:  chapters,
 	}
 
 	mux := http.NewServeMux()
@@ -43,6 +50,8 @@ func New() (http.Handler, error) {
 	mux.HandleFunc("POST /api/instance", s.handleInstanceCreate)
 	mux.HandleFunc("POST /api/instance/{id}/invoke", s.handleInstanceInvoke)
 	mux.HandleFunc("DELETE /api/instance/{id}", s.handleInstanceDelete)
+	mux.HandleFunc("GET /api/chapters", s.handleChaptersIndex)
+	mux.HandleFunc("GET /api/chapters/{slug}", s.handleChapterGet)
 
 	wasmExec := resolveWasmExecPath()
 	if wasmExec != "" {

@@ -1,0 +1,11 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["inc", "get"],
+  "reactorInvokeReturns": [
+    {"name": "inc", "expect": [1]},
+    {"name": "inc", "expect": [2]},
+    {"name": "inc", "expect": [3]},
+    {"name": "get", "expect": [3]}
+  ]
+}

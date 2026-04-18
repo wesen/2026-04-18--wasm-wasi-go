@@ -106,16 +106,18 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 8 — Content (chapters 1–6)
 
-*Exit criterion: full 6-part book readable end-to-end with invariants passing in content CI.*
+*Exit criterion: full 6-part book readable end-to-end with invariants passing in content CI.* 🟡 (infra ready; 3 of ~22 chapters authored)
 
-- [ ] `internal/content` content registry interface (`meta.json`, `intro.md`, `starter.go`, `host.json`, `invariants.json`)
-- [ ] Part 1 — The shape of a module: Ch. 1.1–1.4
-- [ ] Part 2 — Hosts and capabilities: Ch. 2.1–2.3
-- [ ] Part 3 — Go in the sandbox: Ch. 3.1–3.4
-- [ ] Part 4 — Commands, reactors, embedding: Ch. 4.1–4.3 (+ 4.4 wasmimport symmetric direction)
-- [ ] Part 5 — Design constraints: Ch. 5.1 (size), Ch. 5.2 (startup), Ch. 5.3 (wrong mental models)
-- [ ] Part 6 — Case studies: Ch. 6.1 calculator, 6.2 markdown, 6.3 CLI command, 6.4 library reactor, 6.5 browser UI, 6.6 bad-fit example
-- [ ] Content CI job running invariants against current Go toolchain nightly
+- [x] `internal/content` content registry — `embed.FS` of `chapters/*/` (meta/intro/starter/host/invariants); `Load` walks + parses + sorts by (Part, Order); `BySlug` lookup
+- [x] `GET /api/chapters` (index) + `GET /api/chapters/{slug}` (bundle with intro markdown, starter, host defaults)
+- [x] Frontend `<TableOfContents>` loads from `/api/chapters`, groups by Part
+- [x] Frontend `<Chapter>` loads from `/api/chapters/{slug}` on mount, resets source/target/buildMode/host to chapter defaults; falls back to the free playground if the slug is unknown
+- [x] `TestChapters_InvariantsHold` test exercises every chapter: real `go build` → invariant check (compile success, expected exports, expected import namespaces, size bounds, stdout contains/absent, reactor-invoke returns)
+- [x] Part 1 — Ch. 1.1 "The smallest module" (fmt.Println, runtime weight observable via size + timeline)
+- [x] Part 2 — Ch. 2.1 "Ambient authority, denied" (os.ReadFile /data/hello.txt; fails without preopen, succeeds with)
+- [x] Part 4 — Ch. 4.2 "Persistent state in a reactor" (`//go:wasmexport inc/get`; centerpiece demo — `inc×3` + `get` returns `[1,2,3,3]`)
+- [ ] Ch. 1.2–1.4, 2.2–2.3, 3.1–3.4, 4.1/4.3/4.4, 5.1–5.3, 6.1–6.6 — follow the same pattern using the now-tested registry
+- [ ] GitHub Actions "content CI" job running `go test ./internal/content/` nightly against `go@latest` so toolchain drift flags the specific chapter that breaks
 
 ## Phase 9 — Polish
 
