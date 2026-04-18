@@ -80,15 +80,16 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 6 — Reactor mode + persistent state
 
-*Exit criterion: Chapter 4.2 (persistent state reactor) works — `inc` returns 1, 2, 3 across separate invocations; switching to command mode destroys state.*
+*Exit criterion: Chapter 4.2 (persistent state reactor) works — `inc` returns 1, 2, 3 across separate invocations; switching to command mode destroys state.* ✅
 
-- [ ] Compile service: add `BuildReactor` path (`-buildmode=c-shared`)
-- [ ] Runner: reactor path suppresses `_start`, invokes `_initialize`, keeps instance alive
-- [ ] Session registry: `map[instanceId]*wazero.Module`, TTL + LRU
-- [ ] `POST /api/invoke/:instanceId` for repeated export calls with typed params
-- [ ] Frontend: `<BuildModeSwitch>` (command ↔ reactor), `<ExportCallPanel>` with argument sliders/inputs
-- [ ] Validation: reject reactor config if `_start` is present; reject command config if `_initialize` is the only entry
-- [ ] Content: Ch. 4.1 (split), Ch. 4.2 (counter), Ch. 4.3 (CLI → reactor)
+- [x] Compile service: `BuildReactor` path (`-buildmode=c-shared`) already from Phase 1
+- [x] Runner: the Phase 2 single-shot reactor path stays; new `runwasm.NewInstance` + `Instance.Invoke` keep a reactor live across multiple calls. Explicitly calls `_initialize` after `WithStartFunctions()` suppresses it (otherwise exports trap with `runtime.notInitialized`)
+- [x] `internal/instances.Registry`: `map[string]*entry` with idle-TTL + max-count LRU eviction, background reaper goroutine, safe `Put`/`Get`/`Delete`/`Close`
+- [x] `POST /api/instance` (create + get exports list), `POST /api/instance/{id}/invoke` (one export call), `DELETE /api/instance/{id}`
+- [x] Frontend: BuildMode switch already exists; `<ReactorPanel>` added with per-export call buttons, invocation log showing `#1 inc() → [1]`, `#2 inc() → [2]`, …. Instance created lazily on first invoke, torn down automatically on compile change or BuildMode flip
+- [x] Integration test `TestInstance_ReactorStatePersistsAcrossInvokes`: four separate `Invoke` calls through the same `Instance` return `[1, 2, 3, 3]`
+- [x] End-to-end through curl: four separate HTTP POSTs to `/api/instance/{id}/invoke` return `inc→[1]`, `inc→[2]`, `inc→[3]`, `get→[3]`
+- [ ] Content: Ch. 4.1 (split), Ch. 4.2 (counter), Ch. 4.3 (CLI → reactor) — deferred to Phase 8
 
 ## Phase 7 — `GOOS=js` in the browser
 

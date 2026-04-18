@@ -305,6 +305,17 @@ func (w *eventCapturingWriter) Buffered() string {
 	return w.buf.String()
 }
 
+// TakeBuffered returns the currently-buffered bytes as a string and resets
+// the buffer. Used by reactor Instance.Invoke to scope stdout/stderr per
+// invocation rather than accumulating across calls.
+func (w *eventCapturingWriter) TakeBuffered() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := w.buf.String()
+	w.buf.Reset()
+	return out
+}
+
 type zeroReader struct{}
 
 func (zeroReader) Read(p []byte) (int, error) {

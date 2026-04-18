@@ -29,6 +29,22 @@ type DoneFrame = {
   trapped: string;
 };
 
+type InstanceInfo = {
+  instanceId: string;
+  exports: string[];
+  initEvents: WasmEvent[];
+};
+
+type InvokeLogEntry = {
+  at: number; // Date.now()
+  name: string;
+  result: number[] | null;
+  trapped?: string;
+  events: WasmEvent[];
+  stdout: string;
+  stderr: string;
+};
+
 type Preopen = {
   guest: string;
   files: Record<string, string>;
@@ -137,6 +153,9 @@ export function Chapter() {
   const [mod, setMod] = useState<Module | null>(null);
   const [sizemap, setSizemap] = useState<SizeReport | null>(null);
 
+  const [instance, setInstance] = useState<InstanceInfo | null>(null);
+  const [invokeLog, setInvokeLog] = useState<InvokeLogEntry[]>([]);
+
   const compileAbort = useRef<AbortController | null>(null);
   const runAbort = useRef<AbortController | null>(null);
 
@@ -192,6 +211,103 @@ export function Chapter() {
     }, 400);
     return () => clearTimeout(id);
   }, [source, doCompile]);
+
+  // Instance lifecycle: tear down the current instance on compile change or
+  // BuildMode flip back to command. We deliberately keep creation *on demand*
+  // (first invoke click), not eagerly, so compile iteration stays cheap.
+  const teardownInstance = useCallback(async () => {
+    if (!instance) return;
+    try {
+      await fetch(`/api/instance/${instance.instanceId}`, { method: "DELETE" });
+    } catch {
+      /* instance may have already been reaped */
+    }
+    setInstance(null);
+    setInvokeLog([]);
+  }, [instance]);
+
+  useEffect(() => {
+    void teardownInstance();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [compileResult?.wasmId, buildMode]);
+
+  const ensureInstance = useCallback(async (): Promise<InstanceInfo | null> => {
+    if (instance) return instance;
+    if (!compileResult || compileResult.exitCode !== 0) return null;
+    try {
+      const r = await fetch("/api/instance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          wasmId: compileResult.wasmId,
+          allowStdout: host.allowStdout,
+          allowStderr: host.allowStderr,
+          allowClock: host.allowClock,
+          allowRandom: host.allowRandom,
+          preopens: host.preopens,
+        }),
+      });
+      if (!r.ok) {
+        setRunError(`${r.status}: ${await r.text()}`);
+        return null;
+      }
+      const json = (await r.json()) as {
+        instanceId: string;
+        exports: string[];
+        events: WasmEvent[];
+      };
+      const info: InstanceInfo = {
+        instanceId: json.instanceId,
+        exports: json.exports,
+        initEvents: json.events,
+      };
+      setInstance(info);
+      return info;
+    } catch (e) {
+      setRunError((e as Error).message);
+      return null;
+    }
+  }, [instance, compileResult, host]);
+
+  const doInvoke = useCallback(
+    async (name: string) => {
+      const info = await ensureInstance();
+      if (!info) return;
+      try {
+        const r = await fetch(`/api/instance/${info.instanceId}/invoke`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name }),
+        });
+        if (!r.ok) {
+          setRunError(`${r.status}: ${await r.text()}`);
+          return;
+        }
+        const res = (await r.json()) as {
+          Result: number[] | null;
+          Events: WasmEvent[];
+          Stdout: string;
+          Stderr: string;
+          Trapped: string;
+          Exit: number | null;
+        };
+        setInvokeLog((prev) =>
+          prev.concat({
+            at: Date.now(),
+            name,
+            result: res.Result,
+            trapped: res.Trapped || undefined,
+            events: res.Events ?? [],
+            stdout: res.Stdout ?? "",
+            stderr: res.Stderr ?? "",
+          }),
+        );
+      } catch (e) {
+        setRunError((e as Error).message);
+      }
+    },
+    [ensureInstance],
+  );
 
   const doRun = useCallback(async () => {
     if (!compileResult || compileResult.exitCode !== 0) return;
@@ -415,18 +531,20 @@ export function Chapter() {
               />
               coalesce wasi_call bursts
             </label>
-            <button
-              className="ml-auto rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
-              onClick={() => void doRun()}
-              disabled={
-                running ||
-                compiling ||
-                !compileResult ||
-                compileResult.exitCode !== 0
-              }
-            >
-              {running ? "running…" : "run"}
-            </button>
+            {buildMode === "command" && (
+              <button
+                className="ml-auto rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
+                onClick={() => void doRun()}
+                disabled={
+                  running ||
+                  compiling ||
+                  !compileResult ||
+                  compileResult.exitCode !== 0
+                }
+              >
+                {running ? "running…" : "run"}
+              </button>
+            )}
           </div>
 
           <PreopensEditor
@@ -434,15 +552,27 @@ export function Chapter() {
             onChange={(preopens) => setHost((h) => ({ ...h, preopens }))}
           />
 
-          <h2 className="mb-1 text-sm font-medium text-neutral-500">
-            timeline ({events.length} event{events.length === 1 ? "" : "s"})
-          </h2>
-          {runError && (
-            <pre className="whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-xs text-red-900">
-              {runError}
-            </pre>
+          {buildMode === "reactor" ? (
+            <ReactorPanel
+              instance={instance}
+              invokeLog={invokeLog}
+              onInvoke={doInvoke}
+              onTeardown={teardownInstance}
+              disabled={!compileResult || compileResult.exitCode !== 0}
+            />
+          ) : (
+            <>
+              <h2 className="mb-1 text-sm font-medium text-neutral-500">
+                timeline ({events.length} event{events.length === 1 ? "" : "s"})
+              </h2>
+              {runError && (
+                <pre className="whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-xs text-red-900">
+                  {runError}
+                </pre>
+              )}
+              <Timeline events={events} />
+            </>
           )}
-          <Timeline events={events} />
           <div className="mt-3">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
@@ -715,6 +845,92 @@ function SizemapPanel({ r }: { r: SizeReport }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+function ReactorPanel({
+  instance,
+  invokeLog,
+  onInvoke,
+  onTeardown,
+  disabled,
+}: {
+  instance: InstanceInfo | null;
+  invokeLog: InvokeLogEntry[];
+  onInvoke: (name: string) => void | Promise<void>;
+  onTeardown: () => void | Promise<void>;
+  disabled: boolean;
+}) {
+  return (
+    <div className="text-xs">
+      <div className="mb-2 flex items-center gap-3">
+        <h2 className="text-sm font-medium text-neutral-500">reactor</h2>
+        {instance ? (
+          <span className="font-mono text-neutral-600">
+            instance {instance.instanceId.slice(0, 8)}…
+          </span>
+        ) : (
+          <span className="italic text-neutral-500">
+            (instance is created on the first invoke)
+          </span>
+        )}
+        {instance && (
+          <button
+            className="ml-auto rounded border px-2 py-0.5 hover:bg-neutral-100"
+            onClick={() => void onTeardown()}
+          >
+            tear down instance
+          </button>
+        )}
+      </div>
+      <div className="mb-3 flex flex-wrap gap-2">
+        {(instance?.exports ?? []).map((name) => (
+          <button
+            key={name}
+            className="rounded border bg-white px-2 py-0.5 font-mono hover:bg-blue-50 disabled:opacity-50"
+            disabled={disabled}
+            onClick={() => void onInvoke(name)}
+          >
+            {name}()
+          </button>
+        ))}
+        {!instance && !disabled && (
+          <p className="italic text-neutral-500">
+            click a button below to instantiate the reactor and call an export.
+            the centerpiece chapter starter exports <code>inc</code> and{" "}
+            <code>get</code>.
+          </p>
+        )}
+      </div>
+      {invokeLog.length > 0 && (
+        <div>
+          <div className="text-neutral-500">
+            invocation log ({invokeLog.length} call
+            {invokeLog.length === 1 ? "" : "s"}) — state persists between calls
+          </div>
+          <ol className="max-h-64 overflow-auto rounded border bg-neutral-50 p-2 font-mono">
+            {invokeLog.map((e, i) => (
+              <li key={i} className="flex items-start gap-2">
+                <span className="w-6 text-neutral-400">#{i + 1}</span>
+                <span className="w-16">{e.name}()</span>
+                {e.trapped ? (
+                  <span className="text-red-700">trap: {e.trapped}</span>
+                ) : (
+                  <span className="text-green-700">
+                    → [{(e.result ?? []).join(", ")}]
+                  </span>
+                )}
+                {e.stdout && (
+                  <span className="truncate text-blue-700">
+                    stdout: {JSON.stringify(e.stdout)}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
     </div>
   );
 }

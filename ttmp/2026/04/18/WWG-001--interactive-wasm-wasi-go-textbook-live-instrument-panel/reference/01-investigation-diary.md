@@ -1120,4 +1120,99 @@ curl -s --no-buffer -N -X POST localhost:8080/api/run/stream \
 # -> "READ OK: world from preopen"
 ```
 
+## Step 12: Phase 6 — Persistent reactor instances
 
+The book's centerpiece example — a WASI reactor whose state survives across host calls — is now demonstrable end-to-end. Four *independent* HTTP requests to `POST /api/instance/{id}/invoke` with `{name:"inc"}`, `{name:"inc"}`, `{name:"inc"}`, `{name:"get"}` return `[1]`, `[2]`, `[3]`, `[3]`. Same wazero module, same memory, reused across requests. Switching BuildMode back to command tears the instance down and the counter is gone.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 11)
+
+**Assistant interpretation:** Execute Phase 6 — make reactor instances persistent so the reader can literally press "inc" three times on separate button clicks and see state persist.
+
+**Inferred user intent:** Ch. 4.2 of the design-doc is the single most distinctive pedagogical moment in the book. The Phase 2 reactor path ran and died within one HTTP call, which is semantically a "runtime with a counter that happens to survive one run" — not the point of a reactor at all. Phase 6 closes the gap.
+
+**Commit (code):** `<pending>` — ":sparkles: Phase 6: persistent reactor instances with session registry"
+
+### What I did
+
+1. **`runwasm.Instance`** — long-lived reactor module. `NewInstance(ctx, wasm, cfg)` instantiates, calls `_initialize` explicitly (because `WithStartFunctions()` suppresses both `_start` and `_initialize`), and returns the init-time event slice plus an `*Instance`. `Invoke(ctx, name, params, onEvent)` calls one export with a mutex-serialized lock, captures per-invocation stdout/stderr via `TakeBuffered()` + reset, and emits `export_call`/`export_return` or `trap`/`exit`. `Close()` tears down the module and runtime.
+2. **`eventCapturingWriter.TakeBuffered`** — reads and resets the capture buffer so each Invoke's stdout/stderr is the delta for that call, not cumulative.
+3. **`internal/instances.Registry`** — ~130 lines. `Put` generates a hex id, caps at `MaxN` by LRU on the oldest idle entry, and stores. `Get` touches `lastUsed`. `Delete` closes + removes. A background reaper runs every minute evicting entries idle longer than `MaxIdle` (default 10m).
+4. **HTTP handlers**: `POST /api/instance` (body: `{wasmId, host…}` → `{instanceId, exports, events}`), `POST /api/instance/{id}/invoke` (body: `{name, params?}` → `InvokeResult`), `DELETE /api/instance/{id}`.
+5. **Frontend `<ReactorPanel>`**: shown in place of the command-mode timeline when `buildMode === "reactor"`. Renders one button per non-lifecycle export, an invocation log, and a "tear down instance" control. Instance is created lazily on first invoke; auto-torn-down on compile change or BuildMode flip.
+6. **Integration tests** `TestInstance_ReactorStatePersistsAcrossInvokes` (counter returns 1/2/3/3 across four invokes) and `TestInstance_ExportedFunctions_FiltersLifecycleEntries` (exports list hides `_initialize`/`_start`).
+
+### Why
+
+Ch. 4.2 is the lesson the whole book orbits around: "a reactor is not a process; it's a library the host keeps around and calls into." In Phase 2, the reactor module was torn down after a single `Run` call — the counter incremented within one HTTP request but the next request got a fresh instance. That works as a test fixture; it doesn't teach the lesson. Phase 6 makes state-across-requests real.
+
+### What worked
+
+1. Splitting the concern. `Instance` is the wazero side; `Registry` is the HTTP-layer lifetime side. They don't need to know about each other beyond `*runwasm.Instance`. Tests at both layers pass independently.
+2. The LRU + idle-TTL approach is the minimal correct scheme: cap the number of live runtimes (each holds native compiled code, a small but real memory cost) and prune those nobody's touched in a while.
+3. Lazy instance creation in the frontend. Readers flipping code in reactor mode don't pay for a new instance until they click a button, so iteration stays cheap.
+4. `module.ExportedFunctionDefinitions()` gave a clean list of user-defined exports to render as buttons, easy to filter against the lifecycle names.
+
+### What didn't work
+
+1. **First try: counter traps with `runtime.notInitialized`.** After `WithStartFunctions()` (no args) suppresses the auto-call, wazero's documented behavior is that `InstantiateModule` doesn't invoke either `_start` or `_initialize`. The Go runtime inside a reactor-built wasm really needs `_initialize` to run before any exported function is safe to call — otherwise `runtime.mallocgc` trips on uninitialized state. Fix: after the instantiate call, find and manually invoke `_initialize` if present. One five-line block; test went green.
+2. **Almost designed per-call concurrency.** Briefly considered letting multiple `Invoke`s run in parallel on the same `Instance`. Reverted — wazero's `api.Module` is safe for sequential calls but nothing promises concurrent-call safety on the Go module's memory, and sequential semantics match "the host drives execution" which is the pedagogical claim we want to preserve. `invokeMu` enforces.
+
+### What I learned
+
+1. The `_initialize` discipline under Go's c-shared reactor build: Go emits the init sequence inside a function it expects the host to call before any `//go:wasmexport` entry point runs. Miss it and user code traps on the first allocation (`runtime.notInitialized` / `runtime.abort`).
+2. Wazero v1.11 keeps a compiled module associated with the runtime, not the `api.Module`. Each `Instance` gets its own `wazero.Runtime` so closing one doesn't disturb another. A future optimization could pool runtimes, but the per-instance overhead is small (~MB) and the simplicity of "one runtime per instance" is worth it.
+3. `TakeBuffered` (read + reset) is subtle in a concurrent setting. My implementation holds the writer's mutex while snapshotting the buffer to a string and calling `Reset` — OK because no other goroutine writes to the buffer once this `Invoke`'s wazero call returns. In a truly concurrent-writes scenario (multiple guest threads all invoking `fd_write`), we'd need a different design, but Go's wasip1 is single-threaded anyway.
+
+### What was tricky to build
+
+1. **Wiring capture writers through Instance.** The writers are bound at `NewInstance` time (they live on the `ModuleConfig`); we can't swap them per-invoke. Solution: keep per-writer buffers, call `TakeBuffered()` at the end of each `Invoke`, and scope the returned `Stdout`/`Stderr` to that call. Cumulative view is still available via the original `.Buffered()`.
+2. **Frontend instance lifecycle.** The hooks had to correctly fire a tear-down when `compileResult.wasmId` changed *or* `buildMode` flipped, and correctly re-create on the next invoke click. The initial draft forgot the `buildMode` dep in the effect array, which left orphan instances on the server after switching from reactor to command.
+3. **Deciding when to create the instance.** Eager creation on mode-flip makes pedagogic sense ("here's a reactor, ready to call") but costs a full `InstantiateModule` per compile iteration. Lazy creation on first invoke is cheaper and matches reader intent. Chose lazy.
+
+### What warrants a second pair of eyes
+
+1. The `Registry.reap` fires every minute. For production-like usage this is fine; for teaching environments where instances might sit idle for an hour on a reader's screen, the `MaxIdle` default (10 minutes) means the "inc" button can silently start returning 404 when the reader comes back from coffee. Consider a longer default, or auto-re-create on 404 from the frontend.
+2. `Instance.Invoke` captures stdout/stderr via `TakeBuffered()` after the call. If an export spawns a goroutine that writes to stdout *after* the call returns, those bytes would leak into the *next* invoke's capture. wasip1 Go is effectively single-threaded at the WASI-call boundary so this shouldn't happen, but worth a test if we ever move the runner to a setup where async work persists.
+3. The reactor tests don't exercise the HTTP path end-to-end; I smoke-tested with `curl`. Consider promoting the curl script into an `httptest`-based Go test in `internal/server/*_test.go`.
+
+### What should be done in the future
+
+1. **Parameter UX.** `<ReactorPanel>` renders each export as `name()` but doesn't expose parameter inputs yet. Ch. 4.2's `inc`/`get` are nullary; the calculator/case-study chapters will need number fields + proper i32/i64 → param encoding.
+2. **Streaming the invoke events.** The invoke endpoint is synchronous. When exports get slow (content chapters with long loops) we'll want to reuse Phase 4's NDJSON machinery.
+3. **Test promotion.** Convert the curl end-to-end into an `httptest`-based regression test so the handler wiring is covered.
+4. **Content.** Ch. 4.1/4.2/4.3 starters and invariants. Now that the runtime supports them, the book can be authored.
+
+### Code review instructions
+
+1. `internal/runwasm/instance.go` — ~250 lines; the Phase 6 delta lives almost entirely here.
+2. `internal/instances/registry.go` — session manager. Reaper + LRU are straightforward.
+3. `internal/server/api_instance.go` — thin HTTP wrappers.
+4. `web/src/pages/Chapter.tsx` — `instance`/`invokeLog` state, `teardownInstance`/`ensureInstance`/`doInvoke` hooks, and `<ReactorPanel>` component at the bottom.
+5. Reproduce:
+   ```bash
+   go test -timeout 180s -run TestInstance ./internal/runwasm/ -v
+   make build-server && ./bin/textbook-server -addr :8080
+   # curl: see technical details below
+   ```
+
+### Technical details
+
+End-to-end `curl` transcript (live on :28090):
+
+```
+wasmId=26980892e611af62b72ce676291dd5b8
+=== create instance ===
+exports=['get', 'inc']
+instanceId=ef9e949bb5bfcdff2222cb32
+=== 4 separate invokes (each is a distinct HTTP request) ===
+inc -> [1]
+inc -> [2]
+inc -> [3]
+get -> [3]
+=== cleanup ===
+delete status: 204
+```
+
+The reactor's state — `var count int32` — persisted across the four independent POSTs because the `wazero.Module` stayed alive in `internal/instances.Registry` between requests. Destroying the instance (or recompiling / switching to command mode) resets the counter.

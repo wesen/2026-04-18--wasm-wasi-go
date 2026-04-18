@@ -1,0 +1,288 @@
+package runwasm
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sync"
+	"testing/fstest"
+	"time"
+
+	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
+	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
+	"github.com/tetratelabs/wazero/sys"
+)
+
+// Instance is a long-lived reactor module kept alive across multiple Invoke
+// calls. Contrast with Runner.Run, which sets up a runtime, runs the module
+// once, and tears everything down. Instance is what makes Ch. 4.2 work:
+// state persists between export calls because the same wazero.Module and
+// api.Memory are reused.
+type Instance struct {
+	runtime   wazero.Runtime
+	module    api.Module
+	stdout    *eventCapturingWriter
+	stderr    *eventCapturingWriter
+	closeOnce sync.Once
+	closed    bool
+
+	// Serialize concurrent Invoke calls. Wazero's api.Module.ExportedFunction
+	// is not documented as call-concurrent-safe, and sequential semantics
+	// match what the book is teaching ("the host drives execution").
+	invokeMu sync.Mutex
+}
+
+// NewInstance instantiates a reactor module and returns the initialization
+// events. cfg.IsReactor is forced to true — cfg's Exports field is ignored
+// (exports are invoked via Instance.Invoke instead).
+func NewInstance(ctx context.Context, wasm []byte, cfg RunConfig) (*Instance, []Event, error) {
+	start := time.Now()
+
+	var (
+		evMu   sync.Mutex
+		events []Event
+	)
+	emit := func(kind EventKind, payload map[string]any) {
+		ev := Event{
+			Kind:     kind,
+			OffsetMS: time.Since(start).Milliseconds(),
+			Payload:  payload,
+		}
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+		if cfg.OnEvent != nil {
+			cfg.OnEvent(ev)
+		}
+	}
+
+	emit(EventInstantiateStart, nil)
+
+	listenerCtx := experimental.WithFunctionListenerFactory(ctx,
+		experimental.FunctionListenerFactoryFunc(func(def api.FunctionDefinition) experimental.FunctionListener {
+			if def.ModuleName() != "wasi_snapshot_preview1" {
+				return nil
+			}
+			return &wasiCallListener{emit: emit, name: def.Name()}
+		}))
+
+	runtime := wazero.NewRuntime(listenerCtx)
+	// If we fail after this point, close the runtime before returning.
+	cleanup := func() { _ = runtime.Close(context.Background()) }
+
+	if _, err := wasi_snapshot_preview1.Instantiate(listenerCtx, runtime); err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("instantiate wasi: %w", err)
+	}
+
+	stdout := &eventCapturingWriter{kind: EventStdout, emit: emit, enabled: cfg.AllowStdout}
+	stderr := &eventCapturingWriter{kind: EventStderr, emit: emit, enabled: cfg.AllowStderr}
+
+	modCfg := buildModuleConfig(cfg, stdout, stderr).WithStartFunctions()
+
+	compiled, err := runtime.CompileModule(listenerCtx, wasm)
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("compile module: %w", err)
+	}
+
+	emit(EventInitializeCall, nil)
+	mod, err := runtime.InstantiateModule(listenerCtx, compiled, modCfg)
+	if err != nil {
+		cleanup()
+		var exitErr *sys.ExitError
+		if errors.As(err, &exitErr) {
+			emit(EventExit, map[string]any{"code": int(exitErr.ExitCode())})
+		} else {
+			emit(EventTrap, map[string]any{"reason": err.Error()})
+		}
+		return nil, events, err
+	}
+
+	// WithStartFunctions() suppresses *both* _start and _initialize. For a
+	// reactor we need _initialize to run so the Go runtime is usable before
+	// the reader invokes any export.
+	if initFn := mod.ExportedFunction("_initialize"); initFn != nil {
+		if _, err := initFn.Call(listenerCtx); err != nil {
+			cleanup()
+			emit(EventTrap, map[string]any{"reason": err.Error()})
+			return nil, events, err
+		}
+	}
+	emit(EventInstantiateOK, nil)
+
+	inst := &Instance{
+		runtime: runtime,
+		module:  mod,
+		stdout:  stdout,
+		stderr:  stderr,
+	}
+	return inst, events, nil
+}
+
+// InvokeResult bundles the return values and any events emitted during one
+// export call. Stdout/Stderr are the *delta* since the previous Invoke —
+// each Invoke starts with fresh capture buffers.
+type InvokeResult struct {
+	Result  []uint64
+	Events  []Event
+	Stdout  string
+	Stderr  string
+	Trapped string
+	Exit    *int
+}
+
+// Invoke calls a reactor export by name. Emits export_call / export_return
+// events framing the call plus any wasi_call / stdout / stderr / trap events
+// produced during execution. The instance remains alive; state is preserved.
+func (i *Instance) Invoke(ctx context.Context, name string, params []uint64, onEvent func(Event)) (*InvokeResult, error) {
+	i.invokeMu.Lock()
+	defer i.invokeMu.Unlock()
+	if i.closed {
+		return nil, errors.New("instance is closed")
+	}
+
+	start := time.Now()
+	var (
+		evMu   sync.Mutex
+		events []Event
+	)
+	emit := func(kind EventKind, payload map[string]any) {
+		ev := Event{
+			Kind:     kind,
+			OffsetMS: time.Since(start).Milliseconds(),
+			Payload:  payload,
+		}
+		evMu.Lock()
+		events = append(events, ev)
+		evMu.Unlock()
+		if onEvent != nil {
+			onEvent(ev)
+		}
+	}
+
+	// Install a fresh capturing pair for this invocation. The module's
+	// stdout writer was bound at instantiate time; we can't swap it out
+	// mid-flight, so we route stdio through an indirection point that the
+	// earlier-bound writers read from.
+	//
+	// In wazero v1.11 the simplest workable approach is to reinstall the
+	// listener factory's emit for this invocation by wrapping our ctx, and
+	// read the previously-bound stdout/stderr buffers at the end.
+	listenerCtx := experimental.WithFunctionListenerFactory(ctx,
+		experimental.FunctionListenerFactoryFunc(func(def api.FunctionDefinition) experimental.FunctionListener {
+			if def.ModuleName() != "wasi_snapshot_preview1" {
+				return nil
+			}
+			return &wasiCallListener{emit: emit, name: def.Name()}
+		}))
+
+	fn := i.module.ExportedFunction(name)
+	if fn == nil {
+		emit(EventTrap, map[string]any{"reason": "no such export", "name": name})
+		return &InvokeResult{Events: events, Trapped: "no such export: " + name}, nil
+	}
+
+	emit(EventExportCall, map[string]any{"name": name, "params": params})
+	out := &InvokeResult{}
+	result, err := fn.Call(listenerCtx, params...)
+	if err != nil {
+		var exitErr *sys.ExitError
+		if errors.As(err, &exitErr) {
+			code := int(exitErr.ExitCode())
+			out.Exit = &code
+			emit(EventExit, map[string]any{"code": code})
+		} else {
+			out.Trapped = err.Error()
+			emit(EventTrap, map[string]any{"reason": err.Error()})
+		}
+	} else {
+		emit(EventExportReturn, map[string]any{"name": name, "result": result})
+		out.Result = result
+	}
+	out.Events = events
+	out.Stdout, out.Stderr = i.readAndResetCapture()
+	return out, nil
+}
+
+// readAndResetCapture returns the bytes written since the previous call and
+// resets the buffer so the next invocation's stdout/stderr is scoped to that
+// call only — matching what the reader expects from a "call this function
+// again" button press.
+func (i *Instance) readAndResetCapture() (string, string) {
+	return i.stdout.TakeBuffered(), i.stderr.TakeBuffered()
+}
+
+// Close releases the underlying runtime. Safe to call multiple times.
+func (i *Instance) Close() error {
+	var err error
+	i.closeOnce.Do(func() {
+		i.closed = true
+		if i.module != nil {
+			_ = i.module.Close(context.Background())
+		}
+		if i.runtime != nil {
+			err = i.runtime.Close(context.Background())
+		}
+	})
+	return err
+}
+
+// ExportedFunctions returns the names of exported functions other than the
+// WASI lifecycle entrypoints, so the frontend can render them as buttons.
+func (i *Instance) ExportedFunctions() []string {
+	names := make([]string, 0)
+	for name := range i.module.ExportedFunctionDefinitions() {
+		if name == "_initialize" || name == "_start" {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// buildModuleConfig is extracted from Run so Instance can share it.
+func buildModuleConfig(cfg RunConfig, stdout, stderr *eventCapturingWriter) wazero.ModuleConfig {
+	modCfg := wazero.NewModuleConfig().
+		WithName("").
+		WithStdout(stdout).
+		WithStderr(stderr).
+		WithArgs(append([]string{"module"}, cfg.Args...)...)
+
+	if cfg.Stdin != nil {
+		modCfg = modCfg.WithStdin(cfg.Stdin)
+	}
+	for k, v := range cfg.Env {
+		modCfg = modCfg.WithEnv(k, v)
+	}
+	if cfg.AllowClock {
+		modCfg = modCfg.WithSysWalltime().WithSysNanotime().WithSysNanosleep()
+	}
+	if cfg.AllowRandom {
+		modCfg = modCfg.WithRandSource(rand.Reader)
+	} else {
+		modCfg = modCfg.WithRandSource(zeroReader{})
+	}
+	if len(cfg.Preopens) > 0 {
+		fsCfg := wazero.NewFSConfig()
+		for _, p := range cfg.Preopens {
+			switch {
+			case len(p.Files) > 0:
+				mapfs := make(fstest.MapFS, len(p.Files))
+				for name, contents := range p.Files {
+					mapfs[name] = &fstest.MapFile{Data: []byte(contents)}
+				}
+				fsCfg = fsCfg.WithFSMount(mapfs, p.Guest)
+			case p.Host != "" && p.ReadOnly:
+				fsCfg = fsCfg.WithReadOnlyDirMount(p.Host, p.Guest)
+			case p.Host != "":
+				fsCfg = fsCfg.WithDirMount(p.Host, p.Guest)
+			}
+		}
+		modCfg = modCfg.WithFSConfig(fsCfg)
+	}
+	return modCfg
+}
