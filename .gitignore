@@ -1,0 +1,11 @@
+/bin/
+/web/node_modules/
+/web/dist/*
+!/web/dist/index.html
+/web/dist.stamp
+/tmp/
+/.cache/
+
+# editor
+*.swp
+.DS_Store
