@@ -82,3 +82,12 @@ Phase 5 landed: Preopen.Files inline content -> fstest.MapFS -> wazero WithFSMou
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run_test.go — Preopen subtests
 
+
+## 2026-04-18
+
+Phase 6 landed: runwasm.Instance + internal/instances.Registry keep reactor modules alive across HTTP calls. POST /api/instance + /invoke + DELETE. ReactorPanel renders inc/get buttons; counter returns [1 2 3 3] across four independent POSTs (commit d9f4c66).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/api_instance.go — Instance HTTP handlers
+

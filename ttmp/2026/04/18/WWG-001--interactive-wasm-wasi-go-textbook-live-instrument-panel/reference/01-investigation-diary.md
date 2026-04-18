@@ -18,6 +18,10 @@ RelatedFiles:
       Note: build/run/dev targets (commit e9b7de7)
     - Path: cmd/textbook-server/main.go
       Note: Phase 0 entrypoint (commit e9b7de7)
+    - Path: internal/instances/registry.go
+      Note: LRU + idle-TTL session registry (commit d9f4c66)
+    - Path: internal/runwasm/instance.go
+      Note: Long-lived reactor Instance + Invoke (commit d9f4c66)
     - Path: internal/runwasm/run.go
       Note: |-
         wazero runner; WASI + capability toggles (commit 58c999a)
@@ -46,6 +50,7 @@ LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 
