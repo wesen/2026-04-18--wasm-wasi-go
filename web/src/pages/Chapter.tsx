@@ -21,12 +21,12 @@ type WasmEvent = {
   payload?: Record<string, unknown>;
 };
 
-type RunResponse = {
-  events: WasmEvent[];
+type DoneFrame = {
+  kind: "done";
   stdout: string;
   stderr: string;
   exitCode: number;
-  trapped?: string;
+  trapped: string;
 };
 
 type HostConfig = {
@@ -116,14 +116,17 @@ export function Chapter() {
   const [compileError, setCompileError] = useState<string | null>(null);
   const [compiling, setCompiling] = useState(false);
 
-  const [runResult, setRunResult] = useState<RunResponse | null>(null);
+  const [events, setEvents] = useState<WasmEvent[]>([]);
+  const [done, setDone] = useState<DoneFrame | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  const [coalesceWasi, setCoalesceWasi] = useState(true);
 
   const [mod, setMod] = useState<Module | null>(null);
   const [sizemap, setSizemap] = useState<SizeReport | null>(null);
 
   const compileAbort = useRef<AbortController | null>(null);
+  const runAbort = useRef<AbortController | null>(null);
 
   const fetchInspections = useCallback(async (wasmId: string) => {
     try {
@@ -134,12 +137,12 @@ export function Chapter() {
       if (iRes.ok) setMod((await iRes.json()) as Module);
       if (sRes.ok) setSizemap((await sRes.json()) as SizeReport);
     } catch {
-      /* ignore inspector errors — they're secondary to compile/run */
+      /* ignore inspector errors */
     }
   }, []);
 
   const doCompile = useCallback(
-    async (src: string): Promise<CompileResponse | null> => {
+    async (src: string) => {
       compileAbort.current?.abort();
       const ctrl = new AbortController();
       compileAbort.current = ctrl;
@@ -161,11 +164,9 @@ export function Chapter() {
           setMod(null);
           setSizemap(null);
         }
-        return json;
       } catch (e) {
-        if ((e as Error).name === "AbortError") return null;
+        if ((e as Error).name === "AbortError") return;
         setCompileError((e as Error).message);
-        return null;
       } finally {
         setCompiling(false);
       }
@@ -182,24 +183,56 @@ export function Chapter() {
 
   const doRun = useCallback(async () => {
     if (!compileResult || compileResult.exitCode !== 0) return;
+    runAbort.current?.abort();
+    const ctrl = new AbortController();
+    runAbort.current = ctrl;
     setRunning(true);
     setRunError(null);
-    setRunResult(null);
+    setEvents([]);
+    setDone(null);
     try {
-      const r = await fetch("/api/run", {
+      const r = await fetch("/api/run/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ wasmId: compileResult.wasmId, ...host }),
+        signal: ctrl.signal,
       });
-      if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
-      const json = (await r.json()) as RunResponse;
-      setRunResult(json);
+      if (!r.ok || !r.body) {
+        throw new Error(`${r.status}: ${await r.text()}`);
+      }
+      const reader = r.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { value, done: streamDone } = await reader.read();
+        if (streamDone) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line) continue;
+          const frame = JSON.parse(line);
+          if (frame.kind === "done") {
+            setDone(frame as DoneFrame);
+          } else if (frame.kind === "error") {
+            setRunError(frame.error ?? "unknown error");
+          } else if (frame.kind === "prelude") {
+            /* ignore */
+          } else {
+            setEvents((prev) => prev.concat(frame as WasmEvent));
+          }
+        }
+      }
     } catch (e) {
-      setRunError((e as Error).message);
+      if ((e as Error).name !== "AbortError") {
+        setRunError((e as Error).message);
+      }
     } finally {
       setRunning(false);
     }
   }, [compileResult, host]);
+
+  const displayedEvents = coalesceWasi ? coalesce(events) : events;
 
   return (
     <main className="mx-auto max-w-7xl p-6">
@@ -208,9 +241,9 @@ export function Chapter() {
       </Link>
       <h1 className="mt-2 text-2xl font-semibold">Chapter: {slug}</h1>
       <p className="mt-1 text-sm text-neutral-600">
-        Phase 3. Four panes: source, module structure, host, behavior. Every
-        compile is a real <code>go build</code> and every run uses{" "}
-        <code>wazero</code>.
+        Phase 4. Compile is real <code>go build</code>; run streams live
+        events from <code>wazero</code> including every{" "}
+        <code>wasi_snapshot_preview1</code> call.
       </p>
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -271,7 +304,7 @@ export function Chapter() {
           </div>
         </section>
 
-        {/* MODULE STRUCTURE pane */}
+        {/* MODULE pane */}
         <section className="flex flex-col">
           <h2 className="mb-2 text-sm font-medium text-neutral-500">
             compiled module
@@ -319,7 +352,7 @@ export function Chapter() {
                 </div>
               </div>
               {mod.memories.length > 0 && (
-                <div className="text-neutral-500 font-mono">
+                <div className="font-mono text-neutral-500">
                   memory: min={mod.memories[0].min} pages
                   {mod.memories[0].hasMax &&
                     ` · max=${mod.memories[0].max} pages`}
@@ -330,9 +363,9 @@ export function Chapter() {
           )}
         </section>
 
-        {/* HOST + BEHAVIOR pane spanning both columns */}
+        {/* HOST + BEHAVIOR pane */}
         <section className="flex flex-col lg:col-span-2">
-          <div className="mb-2 flex flex-wrap gap-3 text-xs">
+          <div className="mb-2 flex flex-wrap items-center gap-3 text-xs">
             <span className="text-neutral-500">host:</span>
             {(
               [
@@ -353,6 +386,14 @@ export function Chapter() {
                 {label}
               </label>
             ))}
+            <label className="ml-2 flex items-center gap-1 text-neutral-500">
+              <input
+                type="checkbox"
+                checked={coalesceWasi}
+                onChange={(e) => setCoalesceWasi(e.target.checked)}
+              />
+              coalesce wasi_call bursts
+            </label>
             <button
               className="ml-auto rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
               onClick={() => void doRun()}
@@ -367,78 +408,206 @@ export function Chapter() {
             </button>
           </div>
 
-          <h2 className="mb-1 text-sm font-medium text-neutral-500">behavior</h2>
+          <h2 className="mb-1 text-sm font-medium text-neutral-500">
+            timeline ({events.length} event{events.length === 1 ? "" : "s"})
+          </h2>
           {runError && (
             <pre className="whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-xs text-red-900">
               {runError}
             </pre>
           )}
-          {runResult && (
-            <div className="flex flex-col gap-2 text-xs">
-              <div className="flex flex-wrap gap-3 font-mono">
-                <span>
-                  exit:{" "}
-                  <b
-                    className={
-                      runResult.exitCode === 0
-                        ? "text-green-700"
-                        : "text-red-700"
-                    }
-                  >
-                    {runResult.exitCode}
-                  </b>
-                </span>
-                {runResult.trapped && (
-                  <span className="text-red-700">
-                    trapped: {runResult.trapped}
-                  </span>
-                )}
-              </div>
-              {runResult.stdout && (
-                <div>
-                  <div className="text-neutral-500">stdout</div>
-                  <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
-                    {runResult.stdout}
-                  </pre>
-                </div>
-              )}
-              {runResult.stderr && (
-                <div>
-                  <div className="text-neutral-500">stderr</div>
-                  <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
-                    {runResult.stderr}
-                  </pre>
-                </div>
-              )}
+          <Timeline events={events} />
+          <div className="mt-3">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
-                <div className="text-neutral-500">events</div>
-                <ol className="max-h-48 overflow-auto rounded border bg-neutral-50 p-2 font-mono">
-                  {runResult.events.map((ev, i) => (
+                <div className="text-xs text-neutral-500">events</div>
+                <ol className="max-h-64 overflow-auto rounded border bg-neutral-50 p-2 font-mono text-xs">
+                  {displayedEvents.map((ev, i) => (
                     <li key={i} className="flex gap-2">
                       <span className="w-14 text-neutral-400">
                         {ev.offsetMs}ms
                       </span>
-                      <span className="font-medium">{ev.kind}</span>
+                      <span className={kindColor(ev.kind)}>{ev.kind}</span>
                       {ev.payload && (
-                        <span className="text-neutral-600">
-                          {JSON.stringify(ev.payload)}
+                        <span className="truncate text-neutral-600">
+                          {summarize(ev)}
                         </span>
                       )}
                     </li>
                   ))}
                 </ol>
               </div>
+              <div className="flex flex-col gap-2">
+                {done && (
+                  <div className="flex flex-wrap gap-3 text-xs font-mono">
+                    <span>
+                      exit:{" "}
+                      <b
+                        className={
+                          done.exitCode === 0 ? "text-green-700" : "text-red-700"
+                        }
+                      >
+                        {done.exitCode}
+                      </b>
+                    </span>
+                    {done.trapped && (
+                      <span className="text-red-700">
+                        trapped: {done.trapped}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {done?.stdout && (
+                  <div className="text-xs">
+                    <div className="text-neutral-500">stdout</div>
+                    <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
+                      {done.stdout}
+                    </pre>
+                  </div>
+                )}
+                {done?.stderr && (
+                  <div className="text-xs">
+                    <div className="text-neutral-500">stderr</div>
+                    <pre className="whitespace-pre-wrap rounded border bg-neutral-50 p-2 font-mono">
+                      {done.stderr}
+                    </pre>
+                  </div>
+                )}
+                {!done && !runError && !running && (
+                  <p className="text-xs italic text-neutral-500">
+                    click <b>run</b> after a successful compile
+                  </p>
+                )}
+              </div>
             </div>
-          )}
-          {!runResult && !runError && !running && (
-            <p className="text-xs italic text-neutral-500">
-              click <b>run</b> after a successful compile
-            </p>
-          )}
+          </div>
         </section>
       </div>
     </main>
   );
+}
+
+function Timeline({ events }: { events: WasmEvent[] }) {
+  if (events.length === 0) {
+    return (
+      <div className="h-8 w-full rounded border bg-neutral-50" />
+    );
+  }
+  const maxOffset = Math.max(1, ...events.map((e) => e.offsetMs));
+  return (
+    <div className="relative h-8 w-full rounded border bg-neutral-50">
+      {events.map((e, i) => (
+        <div
+          key={i}
+          className={`absolute top-0 h-full w-[3px] ${kindStripeColor(e.kind)}`}
+          style={{ left: `${(e.offsetMs / maxOffset) * 100}%` }}
+          title={`${e.offsetMs}ms · ${e.kind}${e.payload ? " · " + summarize(e) : ""}`}
+        />
+      ))}
+      <div className="pointer-events-none absolute bottom-0 right-1 text-[10px] text-neutral-400">
+        {maxOffset}ms
+      </div>
+    </div>
+  );
+}
+
+function kindColor(kind: string): string {
+  switch (kind) {
+    case "stdout":
+    case "stderr":
+      return "text-blue-700 font-medium";
+    case "wasi_call":
+      return "text-neutral-500";
+    case "trap":
+      return "text-red-700 font-medium";
+    case "exit":
+      return "text-green-700 font-medium";
+    default:
+      return "text-neutral-800 font-medium";
+  }
+}
+
+function kindStripeColor(kind: string): string {
+  switch (kind) {
+    case "stdout":
+      return "bg-blue-500";
+    case "stderr":
+      return "bg-rose-500";
+    case "wasi_call":
+      return "bg-neutral-300";
+    case "trap":
+      return "bg-red-600";
+    case "exit":
+      return "bg-green-600";
+    case "instantiate_start":
+    case "instantiate_ok":
+    case "start_call":
+    case "initialize_call":
+      return "bg-amber-500";
+    case "export_call":
+    case "export_return":
+      return "bg-purple-500";
+    default:
+      return "bg-neutral-400";
+  }
+}
+
+function summarize(ev: WasmEvent): string {
+  const p = ev.payload ?? {};
+  if (ev.kind === "wasi_call" && typeof p.name === "string") return p.name;
+  if (ev.kind === "stdout" || ev.kind === "stderr") {
+    if (p.denied) return `(denied ${p.bytes}B)`;
+    if (typeof p.chunk === "string") {
+      const c = p.chunk.replace(/\n$/, "");
+      return c.length > 40 ? `"${c.slice(0, 37)}…"` : `"${c}"`;
+    }
+  }
+  if (ev.kind === "export_call" || ev.kind === "export_return") {
+    return String(p.name ?? "");
+  }
+  try {
+    return JSON.stringify(p);
+  } catch {
+    return "";
+  }
+}
+
+// coalesce collapses consecutive wasi_call events with the same function name
+// into a single "wasi_call ×N" row. Useful because fmt.Println drives dozens
+// of calls during Go runtime init; the reader wants to see the *shape* of
+// the sequence, not every frame.
+function coalesce(events: WasmEvent[]): WasmEvent[] {
+  const out: WasmEvent[] = [];
+  for (const ev of events) {
+    const last = out[out.length - 1];
+    if (
+      last &&
+      last.kind === "wasi_call" &&
+      ev.kind === "wasi_call" &&
+      last.payload?.name === ev.payload?.name
+    ) {
+      const count = (last.payload?.count as number | undefined) ?? 1;
+      out[out.length - 1] = {
+        ...last,
+        payload: { ...last.payload, count: count + 1 },
+      };
+    } else {
+      out.push(ev);
+    }
+  }
+  return out.map((ev) => {
+    const c = ev.payload?.count as number | undefined;
+    if (c && c > 1 && ev.kind === "wasi_call") {
+      return {
+        ...ev,
+        payload: {
+          ...ev.payload,
+          name: `${ev.payload?.name} ×${c}`,
+        },
+      };
+    }
+    return ev;
+  });
 }
 
 function SectionsBar({ sections }: { sections: Section[] }) {
@@ -478,7 +647,8 @@ function SectionsBar({ sections }: { sections: Section[] }) {
 function SizemapPanel({ r }: { r: SizeReport }) {
   const top = r.buckets.slice(0, 10);
   const max = Math.max(...top.map((b) => b.bytes), 1);
-  const ratio = r.userBytes === 0 ? "∞" : (r.runtimeBytes / r.userBytes).toFixed(1);
+  const ratio =
+    r.userBytes === 0 ? "∞" : (r.runtimeBytes / r.userBytes).toFixed(1);
   return (
     <div className="text-xs">
       <div className="mb-1 text-neutral-500">

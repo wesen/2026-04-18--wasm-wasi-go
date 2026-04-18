@@ -3,6 +3,7 @@ package runwasm_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -152,6 +153,80 @@ func main() {}
 	}
 	if returns[0] != 1 || returns[1] != 2 || returns[2] != 3 || returns[3] != 3 {
 		t.Fatalf("state did not persist across exports: got %v, want [1 2 3 3]", returns)
+	}
+}
+
+func TestRun_WasiCallsObserved(t *testing.T) {
+	wasm := compileSource(t, `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("hi")
+}
+`, compile.BuildCommand)
+
+	runner := runwasm.New()
+	result, err := runner.Run(context.Background(), wasm, runwasm.RunConfig{
+		AllowStdout: true,
+		AllowClock:  true,
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	var sawFdWrite bool
+	for _, ev := range result.Events {
+		if ev.Kind != runwasm.EventWasiCall {
+			continue
+		}
+		if name, _ := ev.Payload["name"].(string); name == "fd_write" {
+			sawFdWrite = true
+		}
+	}
+	if !sawFdWrite {
+		t.Fatalf("expected at least one wasi_call{name:fd_write} from fmt.Println; events=%v", result.Events)
+	}
+}
+
+func TestRun_StreamingOnEvent(t *testing.T) {
+	wasm := compileSource(t, `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println("streaming")
+}
+`, compile.BuildCommand)
+
+	runner := runwasm.New()
+	var (
+		mu       sync.Mutex
+		streamed []runwasm.Event
+	)
+	result, err := runner.Run(context.Background(), wasm, runwasm.RunConfig{
+		AllowStdout: true,
+		AllowClock:  true,
+		OnEvent: func(ev runwasm.Event) {
+			mu.Lock()
+			streamed = append(streamed, ev)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(streamed) == 0 {
+		t.Fatalf("OnEvent was never called")
+	}
+	if len(streamed) != len(result.Events) {
+		t.Fatalf("streamed count (%d) != batch count (%d)",
+			len(streamed), len(result.Events))
+	}
+	for i := range streamed {
+		if streamed[i].Kind != result.Events[i].Kind {
+			t.Fatalf("event %d kind mismatch: streamed=%s batch=%s",
+				i, streamed[i].Kind, result.Events[i].Kind)
+		}
 	}
 }
 

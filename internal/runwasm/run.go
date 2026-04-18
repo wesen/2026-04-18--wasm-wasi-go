@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/api"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 )
@@ -38,6 +40,13 @@ type RunConfig struct {
 	AllowRandom bool
 	Exports     []InvokeSpec
 	CallTimeout time.Duration
+
+	// OnEvent, if set, is invoked synchronously for every emitted event.
+	// Events are still collected into Result.Events at the end so callers
+	// that don't care about streaming get the same batch view. The callback
+	// must not retain the map reference beyond the call — the runner reuses
+	// it internally for efficiency.
+	OnEvent func(Event)
 }
 
 type EventKind string
@@ -51,6 +60,7 @@ const (
 	EventExportReturn     EventKind = "export_return"
 	EventStdout           EventKind = "stdout"
 	EventStderr           EventKind = "stderr"
+	EventWasiCall         EventKind = "wasi_call"
 	EventTrap             EventKind = "trap"
 	EventExit             EventKind = "exit"
 )
@@ -88,21 +98,36 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 		events   []Event
 	)
 	emit := func(kind EventKind, payload map[string]any) {
-		eventsMu.Lock()
-		defer eventsMu.Unlock()
-		events = append(events, Event{
+		ev := Event{
 			Kind:     kind,
 			OffsetMS: time.Since(start).Milliseconds(),
 			Payload:  payload,
-		})
+		}
+		eventsMu.Lock()
+		events = append(events, ev)
+		eventsMu.Unlock()
+		if cfg.OnEvent != nil {
+			cfg.OnEvent(ev)
+		}
 	}
 
 	emit(EventInstantiateStart, nil)
 
-	runtime := wazero.NewRuntime(runCtx)
+	// Observe WASI imports via the function listener. This gives us a
+	// wasi_call event for every fd_write / clock_time_get / etc — the raw
+	// signal the timeline pane consumes.
+	listenerCtx := experimental.WithFunctionListenerFactory(runCtx,
+		experimental.FunctionListenerFactoryFunc(func(def api.FunctionDefinition) experimental.FunctionListener {
+			if def.ModuleName() != "wasi_snapshot_preview1" {
+				return nil
+			}
+			return &wasiCallListener{emit: emit, name: def.Name()}
+		}))
+
+	runtime := wazero.NewRuntime(listenerCtx)
 	defer runtime.Close(context.Background())
 
-	if _, err := wasi_snapshot_preview1.Instantiate(runCtx, runtime); err != nil {
+	if _, err := wasi_snapshot_preview1.Instantiate(listenerCtx, runtime); err != nil {
 		return nil, fmt.Errorf("instantiate wasi: %w", err)
 	}
 
@@ -150,7 +175,7 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 		modCfg = modCfg.WithStartFunctions()
 	}
 
-	compiled, err := runtime.CompileModule(runCtx, wasm)
+	compiled, err := runtime.CompileModule(listenerCtx, wasm)
 	if err != nil {
 		return nil, fmt.Errorf("compile module: %w", err)
 	}
@@ -172,7 +197,7 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 
 	if cfg.IsReactor {
 		emit(EventInitializeCall, nil)
-		mod, err := runtime.InstantiateModule(runCtx, compiled, modCfg)
+		mod, err := runtime.InstantiateModule(listenerCtx, compiled, modCfg)
 		if err != nil {
 			return finalize(result, events, stdoutBuf, stderrBuf, err, emit)
 		}
@@ -181,7 +206,7 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 
 		initFn := mod.ExportedFunction("_initialize")
 		if initFn != nil {
-			if _, err := initFn.Call(runCtx); err != nil {
+			if _, err := initFn.Call(listenerCtx); err != nil {
 				return finalize(result, events, stdoutBuf, stderrBuf, err, emit)
 			}
 		}
@@ -193,7 +218,7 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 				emit(EventTrap, map[string]any{"reason": "no such export", "name": spec.Name})
 				continue
 			}
-			ret, err := fn.Call(runCtx, spec.Params...)
+			ret, err := fn.Call(listenerCtx, spec.Params...)
 			if err != nil {
 				return finalize(result, events, stdoutBuf, stderrBuf, err, emit)
 			}
@@ -207,7 +232,7 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 	}
 
 	emit(EventStartCall, nil)
-	mod, err := runtime.InstantiateModule(runCtx, compiled, modCfg)
+	mod, err := runtime.InstantiateModule(listenerCtx, compiled, modCfg)
 	if mod != nil {
 		defer mod.Close(context.Background())
 	}
@@ -273,4 +298,33 @@ func (zeroReader) Read(p []byte) (int, error) {
 		p[i] = 0
 	}
 	return len(p), nil
+}
+
+// wasiCallListener is installed per wasi_snapshot_preview1 function. Before
+// each call it emits a wasi_call event with the function name and a short
+// summary of the first few parameters — enough to make the timeline useful
+// without stuffing every argument into the event.
+type wasiCallListener struct {
+	emit func(EventKind, map[string]any)
+	name string
+}
+
+func (l *wasiCallListener) Before(_ context.Context, _ api.Module, _ api.FunctionDefinition, params []uint64, _ experimental.StackIterator) {
+	payload := map[string]any{"name": l.name}
+	if len(params) > 0 {
+		// Record up to the first four raw params. Consumers can pretty-print
+		// based on the known name/arity (e.g. fd_write's first param is fd).
+		n := len(params)
+		if n > 4 {
+			n = 4
+		}
+		payload["params"] = append([]uint64{}, params[:n]...)
+	}
+	l.emit(EventWasiCall, payload)
+}
+
+func (l *wasiCallListener) After(_ context.Context, _ api.Module, _ api.FunctionDefinition, _ []uint64) {
+}
+
+func (l *wasiCallListener) Abort(_ context.Context, _ api.Module, _ api.FunctionDefinition, _ error) {
 }

@@ -33,6 +33,7 @@ func New() (http.Handler, error) {
 	mux.HandleFunc("GET /api/wasm/{id}/inspect", s.handleInspect)
 	mux.HandleFunc("GET /api/wasm/{id}/sizemap", s.handleSizemap)
 	mux.HandleFunc("POST /api/run", s.handleRun)
+	mux.HandleFunc("POST /api/run/stream", s.handleRunStream)
 
 	wasmExec := resolveWasmExecPath()
 	if wasmExec != "" {

@@ -901,4 +901,119 @@ top 8:
      16487  (  26)  internal/poll
 ```
 
+## Step 10: Phase 4 — Event streaming + WASI-call timeline
+
+Ditched the WebSocket plan for chunked NDJSON, added a wazero `experimental.FunctionListenerFactory` so every `wasi_snapshot_preview1.*` call becomes a `wasi_call` event, and rebuilt the behavior pane around a live color-coded timeline. The pedagogical win is specific: a trivial `fmt.Println("hi")` command module makes ~25 WASI calls — clock probes, `random_get` for hash seeding, `args_get`/`environ_sizes_get`, the `fd_fdstat_get`/`fd_fdstat_set_flags` dance to set stdio nonblocking flags, `fd_prestat_get` probing for preopens, and only then the `fd_write`. Every one of those is now a stripe on the reader's timeline. The "runtime is always there" claim is observable at the call level, not just in byte-size attribution.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 9)
+
+**Assistant interpretation:** Execute Phase 4 — streaming + timeline — so events the runner already computes land in the UI as they happen, and WASI calls (which weren't observed at all in Phase 2) become part of the behavior view.
+
+**Inferred user intent:** Chapter 3.1 ("the runtime is always there") needs the reader to feel the runtime's weight in execution, not just in binary size. Seeing 25 `wasi_call` stripes before the Go `fmt.Println` reaches its `fd_write` is the most concise way to make that land.
+
+**Commit (code):** `<pending>` — ":sparkles: Phase 4: streaming events + wazero listener + live timeline"
+
+### What I did
+
+1. **Added `RunConfig.OnEvent`** — optional per-event callback. Keeps `Result.Events` populated for the non-streaming path. `emit` both appends and fans out synchronously.
+2. **Wazero function listener.** `experimental.WithFunctionListenerFactory` returns a per-function listener; I filter by `def.ModuleName() == "wasi_snapshot_preview1"` and emit a `wasi_call{name, params[:4]}` event in the `Before` hook. Params are capped at 4 raw `uint64`s to keep payload sizes bounded.
+3. **`POST /api/run/stream`** in `internal/server/api_run_stream.go`. Chunked NDJSON (`application/x-ndjson`), one JSON object per line, terminating `{kind: "done", stdout, stderr, exitCode, trapped}` frame. Uses a `writeMu` + `http.Flusher` so concurrent events don't tear and each frame flushes immediately.
+4. **Two new runner tests.** `TestRun_WasiCallsObserved` asserts a `wasi_call{name:"fd_write"}` event fires for `fmt.Println`. `TestRun_StreamingOnEvent` asserts that the `OnEvent` callback sees the same count + kind sequence as `Result.Events`.
+5. **Frontend rewrite of the behavior pane.** `fetch` + `ReadableStream` + `TextDecoder` consumes NDJSON line-by-line. `<Timeline>` component renders a horizontal bar of color-coded vertical stripes keyed to event kind (`wasi_call`=grey, `stdout`=blue, `stderr`=rose, `trap`=red, `exit`=green, export calls=purple, instantiate events=amber). Hover tooltips show `{offsetMs}ms · {kind} · {summary}`.
+6. **Client-side coalescing.** Consecutive `wasi_call` events with the same name collapse to `name ×N` rows. Toggleable in the host bar. Keeps the event list readable without losing the ability to zoom in.
+
+### Why
+
+The research brief's §6.3 timeline ("Critical for reactors and goroutine behavior") requires event visibility and ordering. The Phase 2 batch-response path gave both but only post-hoc; the reader couldn't *see* the module working. Streaming + visible WASI calls converts the behavior pane from "log of what happened" to "instrument panel showing what is happening."
+
+The pivot from WebSocket to NDJSON was cost/benefit: WS adds a dep and an upgrade handshake, but the channel is one-way server→client with no reconnection needs for a 1-second run. Chunked NDJSON is stdlib-only, parses cleanly with `fetch` + `ReadableStream`, and has the same latency profile.
+
+### What worked
+
+1. `experimental.WithFunctionListenerFactory` is straightforward: return a listener from the factory when the function's module matches, return `nil` otherwise. No need to wrap the runtime or modify the WASI imports.
+2. `json.NewEncoder(w).Encode(v)` already appends `\n`, so it pairs with NDJSON naturally. Paired with `http.Flusher.Flush()` after each encode, events reach the browser within the same RTT they're emitted.
+3. The `coalesce` function on the frontend isn't destructive — it collapses consecutive events with the same `wasi_call{name}` but leaves the raw event array in React state, so the toggle can flip between views without re-running.
+4. `ReadableStream.getReader()` + `TextDecoder({stream:true})` + buffered split on `\n` is the three-line NDJSON parser every project eventually writes.
+
+### What didn't work
+
+Nothing hard-broke, but two things wasted a few minutes:
+
+1. First draft of the runtime wiring used `runCtx` for `CompileModule` and `InstantiateModule` after installing the listener factory on `listenerCtx`. The listener fires through `api.Module` methods, which read their listener out of the call's context — so if `runCtx` was passed to `CompileModule`/`InstantiateModule` instead of `listenerCtx`, the listener would never see the calls. Fixed by replacing `runCtx` with `listenerCtx` throughout the code paths that enter wazero.
+2. The `goroutine 34 [sleep]` hang from Phase 2's `time.Sleep` timeout test briefly reappeared during Phase 4 refactoring — I had copy-pasted the wrong timeout test over top of the fixed one. Re-applied the `fmt.Fprintf(os.Stderr, ...)` loop + watcher-close pattern and it went back to passing.
+
+### What I learned
+
+1. Go's wasip1 runtime init is chatty. A `fmt.Println("hi")` module walks `clock_time_get` several times (timer init), `random_get` (map hash seed), `args_sizes_get`+`args_get`, `environ_sizes_get`, then per-fd `fd_fdstat_get` + `fd_fdstat_set_flags` to put 0/1/2 into non-blocking mode, then `fd_prestat_get` for fd 3 (the preopen probe), and only *then* does the actual `fmt.Println` reach `fd_write`. That's the exact sequence the Ch. 3.1 prose claims in the design-doc and it's now demonstrable with a single click.
+2. Wazero's function listener `params []uint64` are raw `uint64`s — it's up to the consumer to know each WASI call's signature and interpret them. For the timeline stripe and tooltip, the raw ints are fine (they're useful for the curious reader and harmless for the uncurious). A future enhancement could decode fd numbers and errno return values against a table.
+3. The `prelude` / per-event / `done` / `error` NDJSON framing is flexible enough to extend with future event kinds (e.g. memory-growth, goroutine-schedule) without breaking the client parser.
+
+### What was tricky to build
+
+1. **Ensuring the listener factory context reaches every wazero entry point.** `CompileModule`, `InstantiateModule`, and every `ExportedFunction.Call` must be invoked with a context that carries the factory. Missing one means "observations silently drop at that boundary." Found-by-test when the initial `fd_write` event didn't fire because I passed `runCtx` (not `listenerCtx`) to `fn.Call` in the reactor path.
+2. **Avoiding tearing on concurrent writes.** `OnEvent` can be called from the wazero listener goroutine (for WASI calls) *and* from the runtime goroutine (for stdout/stderr writes, since wazero calls them inline on the guest thread). Both wrote to the same `http.ResponseWriter` via `json.Encoder`. Fixed with a plain `sync.Mutex` around the encode+flush; the encoder+flusher pair is cheap enough that contention isn't a concern.
+3. **Coalescing without hiding signal.** Consecutive `wasi_call{fd_write}` events with *different* `chunk` values (when the module writes two distinct strings back-to-back) should *not* coalesce. The current logic coalesces only when `name` matches; payload content and `params` are ignored, which is right for the Go-runtime-init burst but would be wrong if we ever added structured payload diffing. Left as a note.
+
+### What warrants a second pair of eyes
+
+1. The NDJSON response never sets `Transfer-Encoding: chunked` explicitly — Go's stdlib adds it automatically when you don't set `Content-Length` and call `Flush`. Confirm in a tcpdump before relying on this through proxies. (Setting `X-Accel-Buffering: no` should cover nginx-style proxies but hasn't been tested.)
+2. The client uses `AbortController` to cancel in-flight streams when a new run starts. In the current single-run-button UI this can't race, but once we add auto-run on host-toggle change (Phase 5 plan), the abort-and-replace pattern must not strand a half-completed run on the server. Worth a session-id scheme.
+3. The `wasiCallListener`'s `After` and `Abort` hooks are no-ops. For the Ch. 3.4 ("goroutines under host reentry") chapter we'll want `After` to emit a `wasi_return{duration, result}` event; queued for that phase.
+
+### What should be done in the future
+
+1. Add a `wasi_return` event (listener's `After` hook) for the Ch. 3.4 chapter. Durations will make the "goroutines freeze between host calls" observable on the timeline.
+2. Server-side per-fd coalescing of `stdout` events so the timeline doesn't explode when a module writes byte-by-byte. Currently `eventCapturingWriter` emits one event per `Write`, which is usually fine (`fmt.Println` buffers) but could hurt with `os.Stdout.Write([]byte{b})` loops.
+3. Decode WASI call args server-side (fd number, errno, named flags) into a richer payload, rendered as a human-readable summary in the tooltip.
+4. A `/api/run/ws` WebSocket variant if we ever need bidirectional control (e.g. interactive stdin for a REPL-style module).
+
+### Code review instructions
+
+1. `internal/runwasm/run.go` — new `OnEvent` field on `RunConfig`, new `EventWasiCall` kind, `experimental.WithFunctionListenerFactory` wiring, and the `wasiCallListener` at the bottom.
+2. `internal/server/api_run_stream.go` — ~100 lines; `POST /api/run/stream` handler. Start at the `writeFrame` helper.
+3. `web/src/pages/Chapter.tsx` — `doRun` now uses `getReader()` + `TextDecoder` to parse NDJSON; new `<Timeline>` component and `coalesce()` helper at the bottom.
+4. Reproduce:
+   ```bash
+   go test -timeout 180s -run "TestRun_(WasiCallsObserved|StreamingOnEvent)" ./internal/runwasm/ -v
+   make build-server && ./bin/textbook-server -addr :8080
+   WASM_ID=$(curl -s -X POST localhost:8080/api/compile \
+     -H 'Content-Type: application/json' \
+     -d '{"source":"package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"hi\")}\n"}' | jq -r .wasmId)
+   curl -s --no-buffer -N -X POST localhost:8080/api/run/stream \
+     -H 'Content-Type: application/json' \
+     -d "{\"wasmId\":\"$WASM_ID\",\"allowStdout\":true,\"allowClock\":true}"
+   ```
+
+### Technical details
+
+Stream framing (live capture from `curl --no-buffer -N`):
+
+```ndjson
+{"kind":"prelude","wasmId":"..."}
+{"kind":"instantiate_start","offsetMs":0}
+{"kind":"start_call","offsetMs":970}
+{"kind":"wasi_call","offsetMs":972,"payload":{"name":"clock_time_get", ...}}
+... (≈20 more wasi_call frames: random_get, args_sizes_get, fd_fdstat_get, ...)
+{"kind":"wasi_call","offsetMs":977,"payload":{"name":"fd_write", ...}}
+{"kind":"stdout","offsetMs":977,"payload":{"chunk":"streamed hi\n"}}
+{"kind":"wasi_call","offsetMs":977,"payload":{"name":"proc_exit", ...}}
+{"kind":"instantiate_ok","offsetMs":977}
+{"kind":"exit","offsetMs":977,"payload":{"code":0}}
+{"kind":"done","exitCode":0,"stdout":"streamed hi\n","stderr":"","trapped":""}
+```
+
+Event kinds → timeline stripe colors:
+
+| kind | color |
+| --- | --- |
+| `instantiate_*`, `start_call`, `initialize_call` | amber |
+| `export_call`, `export_return` | purple |
+| `wasi_call` | neutral-300 |
+| `stdout` | blue |
+| `stderr` | rose |
+| `trap` | red |
+| `exit` | green |
+
 

@@ -55,13 +55,14 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 4 — Event streaming + timeline
 
-*Exit criterion: reader sees a live timeline `instantiate_start → wasi_call{fd_write} → stdout → exit` on a single run.*
+*Exit criterion: reader sees a live timeline `instantiate_start → wasi_call{fd_write} → stdout → exit` on a single run.* ✅
 
-- [ ] WebSocket upgrade at `/api/ws`; per-session message framing
-- [ ] Runner emits events over a channel; API layer forwards to WS client as typed JSON frames
-- [ ] Runner hooks: wazero function-listener on every call; WASI wrappers emit `wasi_call` with name + args summary
-- [ ] `<Timeline>` React component: horizontal strip, event kinds styled, tooltips with details
-- [ ] Throttle/coalesce `wasi_call{fd_write}` events that belong to the same stdout burst
+- [x] ~~WebSocket upgrade at `/api/ws`~~ → chunked NDJSON at `POST /api/run/stream` (simpler, no new dep, and the channel is one-way server→client)
+- [x] Runner `RunConfig.OnEvent` callback fires per event as they happen; `Result.Events` still carries the full batch for the non-streaming `POST /api/run` path
+- [x] Runner hooks: wazero `experimental.WithFunctionListenerFactory` observes every `wasi_snapshot_preview1.*` call; emits `wasi_call{name, params}` events. Go runtime init makes ~25 WASI calls before `fmt.Println` even runs — all visible on the timeline.
+- [x] `<Timeline>` React component: color-coded vertical stripes per event kind, hover tooltips showing `{offsetMs}ms · {kind} · {summary}`
+- [x] Client-side coalescing of consecutive same-name `wasi_call` events into `name ×N` rows so the reader sees the shape of the sequence rather than 6 copies of `clock_time_get`
+- [x] Tests: `TestRun_WasiCallsObserved` (asserts `fd_write` fires for `fmt.Println`); `TestRun_StreamingOnEvent` (streamed count matches batch count and event-kind sequence is identical)
 
 ## Phase 5 — Capability toggles
 
