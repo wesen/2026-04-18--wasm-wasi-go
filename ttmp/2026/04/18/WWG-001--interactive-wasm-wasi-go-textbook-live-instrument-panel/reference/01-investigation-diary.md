@@ -26,6 +26,10 @@ RelatedFiles:
       Note: POST /api/run (commit 58c999a)
     - Path: internal/server/server.go
       Note: 'Phase 0 handlers: /'
+    - Path: internal/sizemap/sizemap.go
+      Note: Per-package attribution via name section (commit 3066318)
+    - Path: internal/wasminspect/inspect.go
+      Note: Section parser + wazero introspection (commit 3066318)
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/design-doc/01-wasm-wasi-go-interactive-textbook-analysis-and-implementation-guide.md
       Note: Design decisions audited against the real-execution constraint
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/tasks.md
@@ -38,6 +42,7 @@ LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 
@@ -778,5 +783,122 @@ And the same compiled artifact re-run with stdout denied:
 ```
 
 Same wasm, same Go source — observable behavior flips on a capability toggle.
+
+## Step 9: Phase 3 — Module inspector + size attribution
+
+Built the third pane: "compiled module structure." Two subsystems behind it — `wasminspect` for section/import/export/memory view, and `sizemap` for per-package byte attribution. Pivoted sizemap off `go tool nm` mid-flight after discovering the tool rejects Go-produced wasm as "unrecognized object file"; instead, parse the wasm `code` and `name` custom sections directly. Reader now sees at a glance that a trivial `fmt.Println("hi")` binary is 3.1× runtime by weight.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 8)
+
+**Assistant interpretation:** Execute Phase 3 — the inspector pane and size attribution — so the "runtime is always there" pedagogy is observable on every compile, not just asserted in prose.
+
+**Inferred user intent:** Chapter 3.1 ("the runtime is always there") and Chapter 5.1 ("binary size") from the design-doc both depend on this panel. Without size attribution, the book's single most distinctive claim — the Go runtime's dominance over user code — is unverifiable.
+
+**Commit (code):** `3066318` — ":sparkles: Phase 3: module inspector + size-by-package attribution"
+
+### What I did
+
+1. `internal/wasminspect/inspect.go` — parses the wasm binary's section table (LEB128 + section headers), then uses `wazero.CompiledModule` introspection for imports, exports, memories, and function signatures. Returns a `Module` with section sizes, imports grouped by namespace, exports with kind + signature, memory limits.
+2. `internal/sizemap/sizemap.go` — initially tried `exec.Command("go", "tool", "nm", "-size", ...)`. Failed with `open out.wasm: unrecognized object file`. Rewrote to parse the wasm binary directly: walk the `code` section for per-function body sizes, walk the `name` custom section for function index → symbol name mapping, correlate and bucket by package.
+3. `internal/wasminspect/inspect_test.go` — asserts section sizes sum to total, `_start` appears in exports, `wasi_snapshot_preview1` appears in import namespaces, memory is present.
+4. `internal/sizemap/sizemap_test.go` — compiles `fmt.Println("hi")`, asserts `runtime ≥ 2× user` as the book's pedagogical claim.
+5. `internal/server/api_inspect.go` — `GET /api/wasm/{id}/inspect` and `GET /api/wasm/{id}/sizemap`.
+6. `web/src/pages/Chapter.tsx` — added a `<SectionsBar>` (horizontal colored strip with hover tooltips), an imports-by-namespace list, an exports list, and a `<SizemapPanel>` that shows the runtime-vs-user split bar plus a top-10 package bar list with byte sizes.
+7. Measured on the hello binary: 2.48 MB total → 1.52 MB code section → 1.07 MB in `runtime` alone → user code 371 KB → runtime/user ratio 3.1×.
+
+### Why
+
+The book's thesis in Part 3 (and later in §5.1) is that Go Wasm binaries are dominated by runtime code. That claim needs to be observable per-compile, not footnoted. This phase makes the evidence live on every run.
+
+### What worked
+
+1. Using `wazero.CompiledModule.ImportedFunctions()` / `ExportedFunctions()` / `ImportedMemories()` / `ExportedMemories()` for introspection saves writing a validator from scratch. Signatures come out as typed `[]api.ValueType`.
+2. The direct wasm binary parser (LEB128 + section header walk) is short — about 50 lines — and gives byte-accurate section sizes. Correlated with `wazero`'s type-accurate view, this is strictly better than either alone.
+3. The pedagogical "runtime vs user" split: collapsing any package matching `runtime*`, `internal/*`, or `reflect` into the runtime bucket gives a clean two-color bar that matches the book's claim.
+4. Post-mangling normalization (`internal_runtime_maps` → `internal/runtime/maps`): simple, applies only to recognized stdlib prefixes, and doesn't disturb user package names.
+
+### What didn't work
+
+1. **`go tool nm -size` on wasm.** First draft of `sizemap` shelled out to nm. Failed with `unrecognized object file` on a binary `go` had just produced. `go tool nm` reads Go's own archive formats (ELF, Mach-O, PE, plan9) and doesn't recognize plain wasm. Dropped that approach and parsed the wasm binary directly. The net effect is better — no external dependency, no process fork per attribution, and the data comes from the same file the reader inspects.
+2. Tried to pull `//go:embed`-style size data from `go tool objdump -s ""`; similar rejection. Stopped chasing.
+
+### What I learned
+
+1. The wasm `name` custom section (subsection id=1) is the canonical function-index-to-symbol mapping for Go-produced binaries. The linker writes this by default; reading it doesn't require debug info or DWARF.
+2. Function body sizes in the `code` section are the right unit for the "where is the binary spending bytes" pedagogical point. Metadata sections (types, imports, exports) are small; data section is medium; the rest is function bodies, which are what `nm` would have attributed anyway.
+3. Go's wasm linker replaces some structural characters in symbol names — I hit `internal_runtime_maps` where I expected `internal/runtime/maps`. Not a general reversible encoding, so reversing is a heuristic restricted to known prefixes.
+4. Runtime:user ratio on the simplest hello-world is ~3:1. Going higher (reactor with `//go:wasmexport`, stdlib imports) doesn't change the shape much because the runtime is a roughly-fixed cost and user code grows slowly.
+
+### What was tricky to build
+
+1. The LEB128 parser. Off by one between the size uvarint and the body. Settled on: each `Section{Offset, Size}` reports the range *including* the ID byte and the size uvarint, so `sum(section.Size) + 8 == len(wasm)`. The test `TestInspect_HelloHasExpectedShape` asserts exactly that identity.
+2. Walking the import section to count imported functions (which offsets the function-index space for code-section attribution). Had to handle all four import kinds: func, table, memory, global — each with its own trailing encoding (type index for func, reftype+limits for table, limits for memory, valtype+mut for global).
+3. Decision about scope: ship a full D3 treemap or a flat bar list. Chose the bar list. The pedagogical signal — "runtime dwarfs user code" — is carried by the runtime-vs-user split bar *plus* the top-10 list. A treemap is visually richer but adds a heavy dep for zero additional pedagogical clarity. Flagged as polish.
+
+### What warrants a second pair of eyes
+
+1. The runtime-vs-user classifier in `sizemap.isRuntimeLike`. Any `internal/*` or `runtime*` package counts as runtime; `reflect` too. If Go ever moves the `fmt` scaffolding under `internal/fmt`, user code numbers will appear to shrink. Probably fine; worth a test comment.
+2. Import section parser's treatment of the multi-memory proposal (WASM 2.0, not yet used by Go). Only one memory is the current Go output, but reviewers should confirm the parser doesn't choke if the binary ever has multiple memories.
+3. The attribution pipeline is per-request rather than cached. Sub-100 ms on this machine — fine for now. If chapter content drives many compiles, consider caching alongside the compile result.
+
+### What should be done in the future
+
+1. True D3/observable-plot treemap (tasks.md Phase 3 polish). The dependency is heavy but the visual is what the design-doc calls for in §5.3.
+2. DWARF-aware inline function attribution for the `go build -gcflags="all=-l"` variant — useful in a later "what did the inliner do" chapter.
+3. A "diff between two compiles" view: show what changed in the size map when the reader flips a flag like `-ldflags="-s -w"`. The current UI shows only the current state.
+4. Wire the hex/ascii memory strip (`<MemoryStrip>` from §5.3) — deferred to Phase 5 because it's most useful under capability-denied runs.
+
+### Code review instructions
+
+1. `internal/wasminspect/inspect.go` — section parser is ~60 lines near the bottom. The wazero introspection section is the top half.
+2. `internal/sizemap/sizemap.go` — start at `Attribute`, then read `parseWasm` → `parseImportSection` / `parseCodeSection` / `parseNameCustom` / `parseFunctionNameMap`. `packageOf` + `normalizePackage` handle the symbol → package mapping.
+3. Tests: `go test -timeout 120s ./internal/wasminspect/ ./internal/sizemap/ -v`.
+4. Live: `./bin/textbook-server -addr :8080`, then `curl -s -X POST localhost:8080/api/compile -d '{"source":"package main\nimport \"fmt\"\nfunc main(){fmt.Println(\"hi\")}\n"}' | jq -r .wasmId`, then `curl -s localhost:8080/api/wasm/$ID/sizemap | jq .`.
+
+### Technical details
+
+Wasm binary layout parsed by `sizemap.parseWasm`:
+
+```
+magic: 00 61 73 6d
+version: 01 00 00 00
+section ID=2  (import)   -> populate importedFuncCount
+section ID=10 (code)     -> append each function's bodySize uvarint
+section ID=0  (custom)   -> if name == "name", read subsection id=1
+                               (function-name map, idx -> name)
+...other sections ignored for attribution...
+```
+
+Per-function attribution loop:
+
+```go
+for i, size := range funcBodySizes {
+    fnIndex := importedFuncCount + i
+    name    := funcNames[fnIndex]
+    pkg     := packageOf(name)    // "runtime.mallocgc" -> "runtime"
+    pkg      = normalizePackage(pkg) // "internal_runtime_maps" -> "internal/runtime/maps"
+    byPkg[pkg].Bytes += size
+    byPkg[pkg].Count++
+}
+```
+
+Live measurement on the hello binary (2.48 MB):
+
+```
+total 2478181  code 1515179  attributed 1511241
+user 371303  runtime 1139938  unnamed 740
+runtime/user ratio = 3.1x
+top 8:
+   1071246  (1157)  runtime
+     89771  (  39)  fmt
+     68692  (  72)  reflect
+     52620  (  28)  strconv
+     35194  (  32)  internal/runtime/maps
+     24081  (  81)  type_
+     18735  (   8)  internal/bisect
+     16487  (  26)  internal/poll
+```
 
 

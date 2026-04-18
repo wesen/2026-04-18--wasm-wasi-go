@@ -55,3 +55,12 @@ Phase 2 landed: real wazero runner with typed Event stream, capability toggles, 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run.go — wazero runner
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run_test.go — Integration tests
 
+
+## 2026-04-18
+
+Phase 3 landed: wasminspect section/import/export view + sizemap per-package attribution via wasm name section. Hello binary attributes 1.07 MB to runtime alone (3.1x user code). GET /api/wasm/{id}/inspect and /sizemap; new inspector + sizemap panels in Chapter page (commit 3066318).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/sizemap/sizemap.go — Package attribution
+
