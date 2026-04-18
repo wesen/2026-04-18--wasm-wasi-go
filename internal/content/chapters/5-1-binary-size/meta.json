@@ -1,0 +1,7 @@
+{
+  "slug": "5-1-binary-size",
+  "title": "5.1 — Binary size",
+  "part": 5,
+  "order": 1,
+  "summary": "Every Go-to-wasm binary pays a fixed runtime cost. Add code on top of it — the curve is flatter than you'd expect."
+}

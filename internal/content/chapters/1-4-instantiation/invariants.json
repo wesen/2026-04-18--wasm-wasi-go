@@ -1,0 +1,7 @@
+{
+  "expectCompileSuccess": true,
+  "expectExports": ["_start", "memory"],
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "runExpectStdoutContains": "hello, world",
+  "runExpectExitCode": 0
+}

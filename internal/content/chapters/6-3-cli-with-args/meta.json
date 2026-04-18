@@ -1,0 +1,7 @@
+{
+  "slug": "6-3-cli-with-args",
+  "title": "6.3 — A CLI command with args",
+  "part": 6,
+  "order": 3,
+  "summary": "A Go CLI that reads os.Args. Edit the host's args field and watch the module's output change."
+}

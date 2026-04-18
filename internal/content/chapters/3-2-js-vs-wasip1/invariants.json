@@ -1,0 +1,7 @@
+{
+  "expectCompileSuccess": true,
+  "expectExports": ["run", "mem", "resume", "getsp"],
+  "expectImportNamespaces": ["gojs"],
+  "minBytes": 1000000,
+  "maxBytes": 5000000
+}

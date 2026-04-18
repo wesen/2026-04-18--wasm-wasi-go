@@ -1,0 +1,7 @@
+{
+  "slug": "5-2-startup-latency",
+  "title": "5.2 — Startup latency",
+  "part": 5,
+  "order": 2,
+  "summary": "Instantiation isn't free. The first run compiles the module; subsequent runs reuse that work."
+}

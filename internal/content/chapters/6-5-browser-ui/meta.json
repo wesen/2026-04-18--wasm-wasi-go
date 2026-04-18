@@ -1,0 +1,7 @@
+{
+  "slug": "6-5-browser-ui",
+  "title": "6.5 — A browser UI calling Wasm",
+  "part": 6,
+  "order": 5,
+  "summary": "A Go program that updates the DOM on a timer. Compiled for GOOS=js, instantiated in this browser tab, talking directly to the document."
+}

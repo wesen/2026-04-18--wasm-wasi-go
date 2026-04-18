@@ -1,0 +1,9 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["add"],
+  "reactorInvokeReturns": [
+    {"name": "add", "params": [2, 3], "expect": [5]},
+    {"name": "add", "params": [100, 23], "expect": [123]}
+  ]
+}

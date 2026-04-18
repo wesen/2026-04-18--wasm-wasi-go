@@ -1,0 +1,7 @@
+{
+  "slug": "1-2-imports-and-exports",
+  "title": "1.2 — Imports and exports",
+  "part": 1,
+  "order": 2,
+  "summary": "Annotate a Go function with //go:wasmexport and watch it appear in the module's exports table."
+}

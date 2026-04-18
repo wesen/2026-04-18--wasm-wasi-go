@@ -1,0 +1,9 @@
+{
+  "target": "js",
+  "buildMode": "command",
+  "allowStdout": true,
+  "allowStderr": true,
+  "allowClock": true,
+  "allowRandom": false,
+  "preopens": []
+}

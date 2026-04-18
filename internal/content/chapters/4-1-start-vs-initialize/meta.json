@@ -1,0 +1,7 @@
+{
+  "slug": "4-1-start-vs-initialize",
+  "title": "4.1 — _start vs _initialize",
+  "part": 4,
+  "order": 1,
+  "summary": "Flip BuildMode between command and reactor; watch the timeline's shape change."
+}

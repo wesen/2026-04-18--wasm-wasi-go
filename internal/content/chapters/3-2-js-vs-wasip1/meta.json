@@ -1,0 +1,7 @@
+{
+  "slug": "3-2-js-vs-wasip1",
+  "title": "3.2 — GOOS=js vs GOOS=wasip1",
+  "part": 3,
+  "order": 2,
+  "summary": "Same Go source, two hosts, two completely different module shapes. The host is the thing that matters."
+}

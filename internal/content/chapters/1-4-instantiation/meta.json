@@ -1,0 +1,7 @@
+{
+  "slug": "1-4-instantiation",
+  "title": "1.4 — Instantiation boundaries",
+  "part": 1,
+  "order": 4,
+  "summary": "A module instantiates against a host. Change the host's offer and the module's behaviour — or its ability to exist at all — changes."
+}

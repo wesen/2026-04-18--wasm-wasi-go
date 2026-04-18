@@ -1,0 +1,7 @@
+{
+  "slug": "3-1-runtime-is-always-there",
+  "title": "3.1 — The runtime is always there",
+  "part": 3,
+  "order": 1,
+  "summary": "An empty main() still compiles to a multi-megabyte module. The runtime and its scheduler are the floor, not the ceiling."
+}

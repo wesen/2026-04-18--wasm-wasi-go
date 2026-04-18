@@ -1,0 +1,9 @@
+{
+  "expectCompileSuccess": true,
+  "expectExports": ["_start", "memory"],
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "minBytes": 2000000,
+  "maxBytes": 5000000,
+  "runExpectStdoutContains": "HELLO",
+  "runExpectExitCode": 0
+}

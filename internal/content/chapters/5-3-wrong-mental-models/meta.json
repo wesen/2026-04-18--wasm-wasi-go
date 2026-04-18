@@ -1,0 +1,7 @@
+{
+  "slug": "5-3-wrong-mental-models",
+  "title": "5.3 — Wrong mental models",
+  "part": 5,
+  "order": 3,
+  "summary": "Things that are true of Linux processes and are not true of WASI modules. Each one is easier to feel than to describe."
+}

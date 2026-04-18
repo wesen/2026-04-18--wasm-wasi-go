@@ -1,0 +1,9 @@
+{
+  "target": "wasip1",
+  "buildMode": "reactor",
+  "allowStdout": true,
+  "allowStderr": true,
+  "allowClock": true,
+  "allowRandom": false,
+  "preopens": []
+}

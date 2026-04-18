@@ -1,0 +1,7 @@
+{
+  "slug": "3-3-wasmexport-types",
+  "title": "3.3 — //go:wasmexport type rules",
+  "part": 3,
+  "order": 3,
+  "summary": "Not every Go type can cross the host/guest boundary. The type rules are strict; the compile errors are pedagogical."
+}

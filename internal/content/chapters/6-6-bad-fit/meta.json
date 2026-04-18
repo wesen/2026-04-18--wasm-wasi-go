@@ -1,0 +1,7 @@
+{
+  "slug": "6-6-bad-fit",
+  "title": "6.6 — A bad-fit example",
+  "part": 6,
+  "order": 6,
+  "summary": "Some programs don't want to be Wasm. Recognising the anti-patterns is as important as learning the patterns."
+}

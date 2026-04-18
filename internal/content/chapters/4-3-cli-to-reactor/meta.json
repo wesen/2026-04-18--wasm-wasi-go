@@ -1,0 +1,7 @@
+{
+  "slug": "4-3-cli-to-reactor",
+  "title": "4.3 — From CLI to reactor",
+  "part": 4,
+  "order": 3,
+  "summary": "Start with a Go CLI. Turn it into a WASI command. Turn that into a reactor. Each step is one edit."
+}
