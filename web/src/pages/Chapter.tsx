@@ -721,6 +721,9 @@ export function Chapter() {
               onInvoke={doInvoke}
               onTeardown={teardownInstance}
               disabled={!compileResult || compileResult.exitCode !== 0}
+              writablePreopens={host.preopens
+                .filter((p) => p.writable)
+                .map((p) => p.guest)}
             />
           ) : (
             <>
@@ -1017,12 +1020,14 @@ function ReactorPanel({
   onInvoke,
   onTeardown,
   disabled,
+  writablePreopens,
 }: {
   instance: InstanceInfo | null;
   invokeLog: InvokeLogEntry[];
   onInvoke: (name: string, params?: number[]) => void | Promise<void>;
   onTeardown: () => void | Promise<void>;
   disabled: boolean;
+  writablePreopens: string[];
 }) {
   return (
     <div className="text-xs">
@@ -1064,6 +1069,15 @@ function ReactorPanel({
         )}
       </div>
       {instance && <MemoryStrip instanceId={instance.instanceId} />}
+      {instance &&
+        writablePreopens.map((guest) => (
+          <PreopenViewer
+            key={guest}
+            instanceId={instance.instanceId}
+            guest={guest}
+            refreshKey={invokeLog.length}
+          />
+        ))}
       {invokeLog.length > 0 && (
         <div>
           <div className="text-neutral-500">
@@ -1092,6 +1106,62 @@ function ReactorPanel({
           </ol>
         </div>
       )}
+    </div>
+  );
+}
+
+function PreopenViewer({
+  instanceId,
+  guest,
+  refreshKey,
+}: {
+  instanceId: string;
+  guest: string;
+  refreshKey: number;
+}) {
+  const [files, setFiles] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await fetch(
+          `/api/instance/${instanceId}/preopen?guest=${encodeURIComponent(guest)}`,
+        );
+        if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+        const j = (await r.json()) as { files: Record<string, string> };
+        if (!cancelled) setFiles(j.files ?? {});
+      } catch (e) {
+        if (!cancelled) setError((e as Error).message);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [instanceId, guest, refreshKey]);
+
+  const names = Object.keys(files).sort();
+  return (
+    <div className="mt-3 rounded border bg-neutral-50 p-2 text-xs">
+      <div className="mb-2 font-mono text-neutral-500">
+        preopen <span className="font-semibold">{guest}</span> (after {refreshKey}{" "}
+        call{refreshKey === 1 ? "" : "s"})
+      </div>
+      {error && <pre className="text-red-700">{error}</pre>}
+      {names.length === 0 && !error && (
+        <p className="italic text-neutral-500">(no files)</p>
+      )}
+      {names.map((name) => (
+        <div key={name} className="mb-2">
+          <div className="font-mono text-neutral-500">
+            {name} ({files[name].length} bytes)
+          </div>
+          <pre className="whitespace-pre-wrap rounded border bg-white p-2 font-mono">
+            {files[name]}
+          </pre>
+        </div>
+      ))}
     </div>
   );
 }
