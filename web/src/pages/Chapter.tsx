@@ -1005,6 +1005,7 @@ function ReactorPanel({
           </p>
         )}
       </div>
+      {instance && <MemoryStrip instanceId={instance.instanceId} />}
       {invokeLog.length > 0 && (
         <div>
           <div className="text-neutral-500">
@@ -1033,6 +1034,136 @@ function ReactorPanel({
           </ol>
         </div>
       )}
+    </div>
+  );
+}
+
+function MemoryStrip({ instanceId }: { instanceId: string }) {
+  const [offset, setOffset] = useState<string>("0");
+  const [length, setLength] = useState<string>("256");
+  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [totalSize, setTotalSize] = useState<number>(0);
+  const [baseOffset, setBaseOffset] = useState<number>(0);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const read = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const url = `/api/instance/${instanceId}/memory?offset=${encodeURIComponent(offset)}&length=${encodeURIComponent(length)}`;
+      const r = await fetch(url);
+      if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
+      const j = (await r.json()) as {
+        offset: number;
+        length: number;
+        totalSize: number;
+        bytesB64: string;
+      };
+      // atob returns a binary string; convert to Uint8Array
+      const bin = atob(j.bytesB64);
+      const u8 = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      setBytes(u8);
+      setBaseOffset(j.offset);
+      setTotalSize(j.totalSize);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, [instanceId, offset, length]);
+
+  return (
+    <div className="mt-3 rounded border bg-neutral-50 p-2 text-xs">
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <span className="text-sm font-medium text-neutral-500">
+          linear memory
+        </span>
+        {totalSize > 0 && (
+          <span className="font-mono text-neutral-500">
+            total: {totalSize.toLocaleString()} bytes
+          </span>
+        )}
+        <label className="flex items-center gap-1">
+          <span className="font-mono text-neutral-500">offset</span>
+          <input
+            type="number"
+            className="w-24 rounded border px-1 py-0.5 font-mono"
+            value={offset}
+            onChange={(e) => setOffset(e.target.value)}
+          />
+        </label>
+        <label className="flex items-center gap-1">
+          <span className="font-mono text-neutral-500">length</span>
+          <input
+            type="number"
+            className="w-20 rounded border px-1 py-0.5 font-mono"
+            value={length}
+            onChange={(e) => setLength(e.target.value)}
+          />
+        </label>
+        <button
+          className="rounded bg-blue-600 px-2 py-0.5 text-white disabled:opacity-50"
+          onClick={() => void read()}
+          disabled={loading}
+        >
+          {loading ? "reading…" : "read"}
+        </button>
+      </div>
+      {error && (
+        <pre className="whitespace-pre-wrap rounded border border-red-300 bg-red-50 p-2 text-red-900">
+          {error}
+        </pre>
+      )}
+      {bytes && <HexDump bytes={bytes} baseOffset={baseOffset} />}
+      {!bytes && !error && (
+        <p className="italic text-neutral-500">
+          call an export that returns a pointer, then read from that offset.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function HexDump({
+  bytes,
+  baseOffset,
+}: {
+  bytes: Uint8Array;
+  baseOffset: number;
+}) {
+  const rows: { offset: number; hex: string[]; ascii: string }[] = [];
+  for (let i = 0; i < bytes.length; i += 16) {
+    const chunk = bytes.slice(i, i + 16);
+    const hex = Array.from(chunk).map((b) =>
+      b.toString(16).padStart(2, "0"),
+    );
+    let ascii = "";
+    for (const b of chunk) {
+      ascii += b >= 32 && b < 127 ? String.fromCharCode(b) : ".";
+    }
+    rows.push({ offset: baseOffset + i, hex, ascii });
+  }
+  return (
+    <div className="overflow-auto max-h-64 rounded border bg-white p-2 font-mono">
+      {rows.map((row, i) => (
+        <div key={i} className="flex gap-3 whitespace-pre">
+          <span className="text-neutral-400">
+            {row.offset.toString(16).padStart(8, "0")}
+          </span>
+          <span className="flex-shrink-0">
+            {row.hex
+              .concat(Array(16 - row.hex.length).fill("  "))
+              .map((h, j) => (
+                <span key={j} className={j % 2 === 0 ? "mr-0.5" : "mr-2"}>
+                  {h}
+                </span>
+              ))}
+          </span>
+          <span className="text-neutral-700">{row.ascii}</span>
+        </div>
+      ))}
     </div>
   );
 }

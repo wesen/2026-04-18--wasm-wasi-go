@@ -216,6 +216,37 @@ func (i *Instance) readAndResetCapture() (string, string) {
 	return i.stdout.TakeBuffered(), i.stderr.TakeBuffered()
 }
 
+// ReadMemory snapshots a byte range from the instance's default linear
+// memory. Returns (nil, false) when the range is out of bounds.
+func (i *Instance) ReadMemory(offset, length uint32) ([]byte, bool) {
+	i.invokeMu.Lock()
+	defer i.invokeMu.Unlock()
+	mem := i.module.Memory()
+	if mem == nil {
+		return nil, false
+	}
+	buf, ok := mem.Read(offset, length)
+	if !ok {
+		return nil, false
+	}
+	// Copy out — the returned slice aliases the guest memory, and the caller
+	// encodes it into an HTTP response after the mutex drops.
+	out := make([]byte, len(buf))
+	copy(out, buf)
+	return out, true
+}
+
+// MemorySize returns the current size of the default linear memory in bytes.
+func (i *Instance) MemorySize() uint32 {
+	i.invokeMu.Lock()
+	defer i.invokeMu.Unlock()
+	mem := i.module.Memory()
+	if mem == nil {
+		return 0
+	}
+	return mem.Size()
+}
+
 // Close releases the underlying runtime. Safe to call multiple times.
 func (i *Instance) Close() error {
 	var err error
