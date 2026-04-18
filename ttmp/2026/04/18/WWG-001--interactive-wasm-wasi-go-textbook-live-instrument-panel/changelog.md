@@ -64,3 +64,12 @@ Phase 3 landed: wasminspect section/import/export view + sizemap per-package att
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/sizemap/sizemap.go — Package attribution
 
+
+## 2026-04-18
+
+Phase 4 landed: wazero function listener observing every wasi_snapshot_preview1 call; POST /api/run/stream emits chunked NDJSON; live color-coded Timeline with coalesced WASI-burst view (commit 093f6a6).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run.go — Listener + OnEvent
+

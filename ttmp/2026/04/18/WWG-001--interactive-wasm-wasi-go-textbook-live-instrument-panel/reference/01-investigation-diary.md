@@ -24,6 +24,8 @@ RelatedFiles:
       Note: 'Four integration tests: hello/denied/reactor/timeout (commit 58c999a)'
     - Path: internal/server/api_run.go
       Note: POST /api/run (commit 58c999a)
+    - Path: internal/server/api_run_stream.go
+      Note: Chunked NDJSON streaming (commit 093f6a6)
     - Path: internal/server/server.go
       Note: 'Phase 0 handlers: /'
     - Path: internal/sizemap/sizemap.go
@@ -42,6 +44,7 @@ LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 
