@@ -45,3 +45,13 @@ Phase 1 landed: real go-build compile service with 5 passing integration tests (
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/compile/compile_test.go — 5 integration tests hitting real go toolchain
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/api_compile.go — POST /api/compile and GET /api/wasm/{id}
 
+
+## 2026-04-18
+
+Phase 2 landed: real wazero runner with typed Event stream, capability toggles, reactor counter test [1 2 3 3], CPU-timeout enforcement via runtime-close watcher. POST /api/run + Chapter behavior pane (commit 58c999a).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run.go — wazero runner
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run_test.go — Integration tests
+
