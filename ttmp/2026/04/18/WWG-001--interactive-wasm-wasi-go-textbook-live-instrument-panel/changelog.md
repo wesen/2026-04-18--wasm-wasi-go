@@ -24,3 +24,13 @@ Uploaded ticket bundle to reMarkable at /ai/2026/04/18/WWG-001/WWG-001 Interacti
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/reference/01-investigation-diary.md — Diary steps 4 and 5 record the bookkeeping + upload (including xelatex pitfalls)
 
+
+## 2026-04-18
+
+Phase 0 skeleton landed: Go server + Vite/React/TS SPA embed + Makefile. Exit criterion met (commit e9b7de7).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/cmd/textbook-server/main.go — Entrypoint
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/server.go — Handlers including wasm_exec.js passthrough
+

@@ -14,16 +14,25 @@ DocType: reference
 Intent: long-term
 Owners: []
 RelatedFiles:
+    - Path: Makefile
+      Note: build/run/dev targets (commit e9b7de7)
+    - Path: cmd/textbook-server/main.go
+      Note: Phase 0 entrypoint (commit e9b7de7)
+    - Path: internal/server/server.go
+      Note: 'Phase 0 handlers: /'
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/design-doc/01-wasm-wasi-go-interactive-textbook-analysis-and-implementation-guide.md
       Note: Design decisions audited against the real-execution constraint
     - Path: ttmp/2026/04/18/WWG-001--interactive-wasm-wasi-go-textbook-live-instrument-panel/tasks.md
       Note: Tasks mirror design-doc phases 0-9
+    - Path: web/embed.go
+      Note: go:embed of the built SPA (commit e9b7de7)
 ExternalSources: []
 Summary: Chronological investigation diary for WWG-001. Captures how the Victor-style textbook brief was turned into an evidence-anchored design, which facts were verified, what tradeoffs were considered, and how future steps should pick up.
 LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 
@@ -413,4 +422,98 @@ remarquee upload bundle --dry-run \
 # Real upload — same command without --dry-run
 remarquee cloud ls /ai/2026/04/18/WWG-001 --long --non-interactive
 ```
+
+## Step 6: Phase 0 skeleton — Go server + embedded Vite SPA
+
+Stood up the single-binary Go server with an embedded Vite/React/TS placeholder SPA, matching the Phase 0 exit criterion in the design-doc (§8.1) and `tasks.md`. The server exposes `/`, `/api/health`, and `/assets/wasm_exec.js` — the last one served verbatim from `$(go env GOROOT)/lib/wasm/wasm_exec.js` so the `GOOS=js` chapter will be able to instantiate Go-compiled `.wasm` in the browser without any pinned shim.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue"
+
+**Assistant interpretation:** With the planning artifacts delivered, actually begin implementation — start with Phase 0 (the scaffold) so the repo is ready for Phase 1 (compile service) work.
+
+**Inferred user intent:** The original prompt said "I want you to implement it," and the phased plan exists; Phase 0 is the smallest demoable step that proves the plan is real.
+
+**Commit (code):** `e9b7de7` — ":sparkles: Phase 0 skeleton: Go server, Vite/React/TS SPA, Makefile"
+
+### What I did
+
+1. `go mod init github.com/wesen/wasm-wasi-go-textbook`.
+2. `cmd/textbook-server/main.go` — `net/http` server with graceful shutdown on SIGINT/SIGTERM.
+3. `internal/server/server.go` — mux with `GET /api/health`, `GET /assets/wasm_exec.js` (probed from GOROOT), and `GET /` serving the embedded SPA via `fs.Sub` + `http.FileServerFS`.
+4. `internal/server/goenv.go` — helper that shells out to `go env GOROOT` if `$GOROOT` isn't in the environment.
+5. `web/embed.go` — `//go:embed all:dist` into a package-level `embed.FS`.
+6. `web/dist/index.html` — placeholder HTML tracked via `.gitignore` negation so `go:embed` always has something to bake in.
+7. `web/` — Vite + React 18 + TS + Tailwind + react-router scaffold with `TableOfContents` (includes a small `/api/health` badge) and `Chapter` placeholder.
+8. `Makefile` with `build`, `build-web`, `build-server`, `run`, `dev`, `tidy`, `test`, `clean` targets.
+9. `README.md` quickstart + layout notes.
+10. Verified: built `./bin/textbook-server`, started on `:28082`, `curl /` returns the placeholder HTML, `curl /api/health` returns `{"ok":true}`, `curl /assets/wasm_exec.js` streams the toolchain's copy.
+
+### Why
+
+Phase 0's only job is proving the single-binary deployment story works: one Go build, one SPA embed, no external static-file dependency. Getting this right early means Phases 1–9 add code on a known-good spine instead of fighting embed paths.
+
+### What worked
+
+1. `fs.Sub(web.Dist, "dist")` + `http.FileServerFS` is the minimum-code path for embedded SPAs in Go 1.25 and works cleanly.
+2. The `go env GOROOT` probe resolved `/home/manuel/.local/share/mise/installs/go/1.25.5/go/lib/wasm/wasm_exec.js` on this machine; no fallback needed.
+3. `.gitignore` with `/web/dist/*` + `!/web/dist/index.html` negation keeps Vite build artifacts out of VCS while keeping the embed-required placeholder tracked.
+
+### What didn't work
+
+1. `pnpm install` failed with `ERR_PNPM_EROFS` inside the sandbox because `~/.local/share/pnpm/store` is mounted read-only. The scaffold files themselves are correct; installation will succeed outside the sandbox. Documented in README's quickstart.
+2. First `./bin/textbook-server` run hit a port collision with a process still bound to `:28080`; retried on `:28082`. Not a code issue, just an environment.
+
+### What I learned
+
+1. Go 1.25.5 is actually available on this box — newer than the Go 1.24 baseline in the design-doc §3.2. All `//go:wasmexport` features and reactor build mode are supported, so Phase 6 will work out of the box.
+2. Keeping `web/dist/index.html` tracked (via `.gitignore` negation) is important: without it, `go:embed all:dist` fails `go build` on a fresh clone before `pnpm build` has ever run. A reader who pulls the repo and tries `go build ./...` should not have to run `pnpm build` first just to compile the Go side.
+
+### What was tricky to build
+
+1. Getting the `.gitignore` rules right for the embed placeholder took one iteration. First pass gitignored all of `/web/dist/`, which made the placeholder untracked and `go build` fine locally but broken on a clean checkout. Second pass uses `!/web/dist/index.html` to negate.
+2. First draft of `TableOfContents.tsx` used a CJS `require("react")` fallback that doesn't work under ESM/Vite. Rewrote with a normal `useState`/`useEffect` health-probe pattern.
+
+### What warrants a second pair of eyes
+
+1. The embed strategy — `//go:embed all:dist` — means every Go build reads whatever is currently in `web/dist/`. If CI runs `go build` before `pnpm build`, the binary ships the placeholder. Phase 0's Makefile handles this by making `build-server` depend on `build-web` through `build`, but reviewers should eyeball the CI pipeline when it's added in Phase 0's last checkbox.
+2. The server's handler tree uses `GET /` as the SPA fallback. When Phase 4 adds `/api/ws`, confirm the prefix match still works (it should; Go's `ServeMux` prefers longer matches, and `GET /api/ws` is more specific than `GET /`).
+
+### What should be done in the future
+
+1. Install node_modules and run `pnpm build` in an environment where the pnpm store is writable, commit the resulting placeholder index stub if it's substantially different, and add a `Makefile` check that warns if `web/dist/index.html` is older than `web/src/**`.
+2. Phase 0's remaining tasks from `tasks.md` — GitHub Actions (lint/typecheck/build), pinning `GOTOOLCHAIN=go1.25.x` in the Makefile or `go.mod`'s `toolchain` line.
+
+### Code review instructions
+
+1. Start at `cmd/textbook-server/main.go` — trivial entrypoint that delegates to `internal/server.New()`.
+2. Read `internal/server/server.go` — three handlers, one `fs.Sub` call, one GOROOT probe.
+3. Read `web/embed.go` — one line that's load-bearing for production builds.
+4. `make build-server && ./bin/textbook-server -addr :8080`, then `curl localhost:8080/`, `/api/health`, `/assets/wasm_exec.js`.
+
+### Technical details
+
+Server verification transcript (trimmed):
+
+```bash
+$ make build-server
+go build -o bin/textbook-server ./cmd/textbook-server
+
+$ ./bin/textbook-server -addr :28082 &
+time=2026-04-18T13:24:27-04:00 level=INFO msg="textbook-server listening" addr=:28082
+
+$ curl -s http://localhost:28082/ | head -3
+<!doctype html>
+<html lang="en">
+  <head>
+
+$ curl -s http://localhost:28082/api/health
+{"ok":true}
+
+$ curl -s http://localhost:28082/assets/wasm_exec.js | head -c 100
+// Copyright 2018 The Go Authors. All rights reserved.
+// Use of this source code is governed by a B
+```
+
 

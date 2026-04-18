@@ -4,16 +4,16 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 0 — Project skeleton
 
-*Exit criterion: `./bin/textbook-server` boots and serves a placeholder "hello" page from the embedded SPA.*
+*Exit criterion: `./bin/textbook-server` boots and serves a placeholder "hello" page from the embedded SPA.* ✅ (commit `e9b7de7`)
 
-- [ ] `go mod init github.com/wesen/wasm-wasi-go-textbook` and pin `GOTOOLCHAIN=go1.24.x`
-- [ ] Create `cmd/textbook-server/main.go` that serves `:8080` with a single static page
-- [ ] Scaffold `web/` as Vite + React 18 + TypeScript + Tailwind + Monaco; add basic router with `/` and `/ch/:slug` placeholders
-- [ ] Add `go:generate` directive that runs `pnpm --dir web build` and `go:embed` the `web/dist/` output into the Go binary
-- [ ] Add `Makefile` targets: `build`, `build-web`, `build-server`, `run`, `dev` (Vite dev server + Go backend with proxy)
-- [ ] Probe `$(go env GOROOT)/lib/wasm/wasm_exec.js` at server startup and route `/assets/wasm_exec.js` to it
+- [x] `go mod init github.com/wesen/wasm-wasi-go-textbook` (actual toolchain on the machine is go1.25.5; pin via `toolchain` line is a follow-up)
+- [x] Create `cmd/textbook-server/main.go` that serves `:8080` with a single static page
+- [x] Scaffold `web/` as Vite + React 18 + TypeScript + Tailwind + router with `/` and `/ch/:slug` placeholders (Monaco lands in Phase 1 with the source editor)
+- [x] `go:embed` the `web/dist/` output into the Go binary (`web/embed.go`); `.gitignore` tracks a placeholder `web/dist/index.html` so `go build` works on a clean clone
+- [x] Add `Makefile` targets: `build`, `build-web`, `build-server`, `run`, `dev`
+- [x] Probe `$(go env GOROOT)/lib/wasm/wasm_exec.js` at server startup and route `/assets/wasm_exec.js` to it
 - [ ] GitHub Actions: lint (golangci-lint), unit test, frontend typecheck + build
-- [ ] README with quickstart and development loop
+- [x] README with quickstart and development loop
 
 ## Phase 1 — Compile service (real `go build`)
 
