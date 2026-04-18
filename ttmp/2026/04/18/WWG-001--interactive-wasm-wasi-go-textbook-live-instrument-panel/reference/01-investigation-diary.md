@@ -19,7 +19,9 @@ RelatedFiles:
     - Path: cmd/textbook-server/main.go
       Note: Phase 0 entrypoint (commit e9b7de7)
     - Path: internal/runwasm/run.go
-      Note: wazero runner; WASI + capability toggles (commit 58c999a)
+      Note: |-
+        wazero runner; WASI + capability toggles (commit 58c999a)
+        Preopen.Files + fstest.MapFS mount (commit 06e8e97)
     - Path: internal/runwasm/run_test.go
       Note: 'Four integration tests: hello/denied/reactor/timeout (commit 58c999a)'
     - Path: internal/server/api_run.go
@@ -44,6 +46,7 @@ LastUpdated: 2026-04-18T00:00:00Z
 WhatFor: Record the thinking behind the design so the next implementer (or future-me) can resume without re-discovering.
 WhenToUse: Read end-to-end before touching the design-doc; add a new step whenever a non-trivial decision is made.
 ---
+
 
 
 

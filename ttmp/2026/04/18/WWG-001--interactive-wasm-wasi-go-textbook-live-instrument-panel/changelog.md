@@ -73,3 +73,12 @@ Phase 4 landed: wazero function listener observing every wasi_snapshot_preview1 
 
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run.go — Listener + OnEvent
 
+
+## 2026-04-18
+
+Phase 5 landed: Preopen.Files inline content -> fstest.MapFS -> wazero WithFSMount. TestRun_Preopen_FilesRead proves capability flip (READ FAILED vs. READ OK). Frontend PreopensEditor + PreopenFiles components (commit 06e8e97).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/runwasm/run_test.go — Preopen subtests
+
