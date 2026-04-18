@@ -1,0 +1,7 @@
+{
+  "slug": "3-4-goroutines-under-reentry",
+  "title": "3.4 — Goroutines under host reentry",
+  "part": 3,
+  "order": 4,
+  "summary": "A goroutine inside a reactor doesn't tick while the host is away. Observable in two export calls ten seconds apart."
+}

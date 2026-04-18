@@ -68,6 +68,7 @@ const (
 	EventStdout           EventKind = "stdout"
 	EventStderr           EventKind = "stderr"
 	EventWasiCall         EventKind = "wasi_call"
+	EventWasiReturn       EventKind = "wasi_return"
 	EventTrap             EventKind = "trap"
 	EventExit             EventKind = "exit"
 )
@@ -327,14 +328,16 @@ func (zeroReader) Read(p []byte) (int, error) {
 
 // wasiCallListener is installed per wasi_snapshot_preview1 function. Before
 // each call it emits a wasi_call event with the function name and a short
-// summary of the first few parameters — enough to make the timeline useful
-// without stuffing every argument into the event.
+// summary of the first few parameters; after the call returns, a matching
+// wasi_return with the duration so the timeline can render call spans.
 type wasiCallListener struct {
-	emit func(EventKind, map[string]any)
-	name string
+	emit  func(EventKind, map[string]any)
+	name  string
+	start time.Time
 }
 
 func (l *wasiCallListener) Before(_ context.Context, _ api.Module, _ api.FunctionDefinition, params []uint64, _ experimental.StackIterator) {
+	l.start = time.Now()
 	payload := map[string]any{"name": l.name}
 	if len(params) > 0 {
 		// Record up to the first four raw params. Consumers can pretty-print
@@ -349,7 +352,16 @@ func (l *wasiCallListener) Before(_ context.Context, _ api.Module, _ api.Functio
 }
 
 func (l *wasiCallListener) After(_ context.Context, _ api.Module, _ api.FunctionDefinition, _ []uint64) {
+	l.emit(EventWasiReturn, map[string]any{
+		"name":       l.name,
+		"durationUs": time.Since(l.start).Microseconds(),
+	})
 }
 
 func (l *wasiCallListener) Abort(_ context.Context, _ api.Module, _ api.FunctionDefinition, _ error) {
+	l.emit(EventWasiReturn, map[string]any{
+		"name":      l.name,
+		"aborted":   true,
+		"durationUs": time.Since(l.start).Microseconds(),
+	})
 }

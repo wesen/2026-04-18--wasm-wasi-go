@@ -1,0 +1,8 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["startCounter", "readCounter"],
+  "reactorInvokeReturns": [
+    {"name": "readCounter", "expect": [0]}
+  ]
+}
