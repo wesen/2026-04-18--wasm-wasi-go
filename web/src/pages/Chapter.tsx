@@ -30,9 +30,15 @@ type DoneFrame = {
   trapped: string;
 };
 
+type ExportInfo = {
+  name: string;
+  params: string[]; // "i32"|"i64"|"f32"|"f64"
+  results: string[];
+};
+
 type InstanceInfo = {
   instanceId: string;
-  exports: string[];
+  exports: ExportInfo[];
   initEvents: WasmEvent[];
 };
 
@@ -311,7 +317,7 @@ export function Chapter() {
       }
       const json = (await r.json()) as {
         instanceId: string;
-        exports: string[];
+        exports: ExportInfo[];
         events: WasmEvent[];
       };
       const info: InstanceInfo = {
@@ -328,14 +334,14 @@ export function Chapter() {
   }, [instance, compileResult, host]);
 
   const doInvoke = useCallback(
-    async (name: string) => {
+    async (name: string, params?: number[]) => {
       const info = await ensureInstance();
       if (!info) return;
       try {
         const r = await fetch(`/api/instance/${info.instanceId}/invoke`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name, params }),
         });
         if (!r.ok) {
           setRunError(`${r.status}: ${await r.text()}`);
@@ -956,7 +962,7 @@ function ReactorPanel({
 }: {
   instance: InstanceInfo | null;
   invokeLog: InvokeLogEntry[];
-  onInvoke: (name: string) => void | Promise<void>;
+  onInvoke: (name: string, params?: number[]) => void | Promise<void>;
   onTeardown: () => void | Promise<void>;
   disabled: boolean;
 }) {
@@ -982,16 +988,14 @@ function ReactorPanel({
           </button>
         )}
       </div>
-      <div className="mb-3 flex flex-wrap gap-2">
-        {(instance?.exports ?? []).map((name) => (
-          <button
-            key={name}
-            className="rounded border bg-white px-2 py-0.5 font-mono hover:bg-blue-50 disabled:opacity-50"
+      <div className="mb-3 flex flex-col gap-2">
+        {(instance?.exports ?? []).map((exp) => (
+          <ExportCallRow
+            key={exp.name}
+            exp={exp}
             disabled={disabled}
-            onClick={() => void onInvoke(name)}
-          >
-            {name}()
-          </button>
+            onInvoke={onInvoke}
+          />
         ))}
         {!instance && !disabled && (
           <p className="italic text-neutral-500">
@@ -1029,6 +1033,76 @@ function ReactorPanel({
           </ol>
         </div>
       )}
+    </div>
+  );
+}
+
+function ExportCallRow({
+  exp,
+  disabled,
+  onInvoke,
+}: {
+  exp: ExportInfo;
+  disabled: boolean;
+  onInvoke: (name: string, params?: number[]) => void | Promise<void>;
+}) {
+  const [values, setValues] = useState<string[]>(() => exp.params.map(() => "0"));
+
+  const setAt = (i: number, v: string) =>
+    setValues((prev) => prev.map((x, j) => (i === j ? v : x)));
+
+  const encoded = (): number[] | undefined => {
+    if (exp.params.length === 0) return undefined;
+    return exp.params.map((type, i) => {
+      const raw = values[i] ?? "0";
+      if (type === "f32" || type === "f64") {
+        // wazero expects the IEEE-754 bits in a uint64. Use a typed-array
+        // punt for f64; approximate for f32 by casting through Float32.
+        const f = Number(raw);
+        if (type === "f32") {
+          const buf = new ArrayBuffer(4);
+          new Float32Array(buf)[0] = f;
+          return new Uint32Array(buf)[0];
+        }
+        const buf = new ArrayBuffer(8);
+        new Float64Array(buf)[0] = f;
+        const u32 = new Uint32Array(buf);
+        // Number is 53-bit; bits above 32 may lose precision but we're not
+        // aiming for exact f64 round-tripping here.
+        return u32[1] * 2 ** 32 + u32[0];
+      }
+      const n = Number(raw);
+      return Number.isFinite(n) ? Math.trunc(n) : 0;
+    });
+  };
+
+  const sig = `(${exp.params.join(", ") || "—"}) → (${exp.results.join(", ") || "—"})`;
+
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        className="rounded border bg-white px-2 py-0.5 font-mono hover:bg-blue-50 disabled:opacity-50"
+        disabled={disabled}
+        onClick={() => void onInvoke(exp.name, encoded())}
+      >
+        {exp.name}()
+      </button>
+      {exp.params.map((type, i) => (
+        <label
+          key={i}
+          className="flex items-center gap-1 text-[11px] text-neutral-500"
+        >
+          <span className="font-mono">p{i}:{type}</span>
+          <input
+            type="number"
+            step={type === "f32" || type === "f64" ? "any" : "1"}
+            className="w-16 rounded border px-1 py-0.5 font-mono"
+            value={values[i] ?? "0"}
+            onChange={(e) => setAt(i, e.target.value)}
+          />
+        </label>
+      ))}
+      <span className="text-[11px] text-neutral-400 font-mono">{sig}</span>
     </div>
   );
 }

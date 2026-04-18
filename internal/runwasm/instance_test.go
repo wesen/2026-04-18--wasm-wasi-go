@@ -93,12 +93,12 @@ func main() {}
 
 	exports := inst.ExportedFunctions()
 	want := map[string]bool{"inc": false, "get": false}
-	for _, name := range exports {
-		if name == "_initialize" || name == "_start" {
-			t.Fatalf("ExportedFunctions included lifecycle entry %q", name)
+	for _, exp := range exports {
+		if exp.Name == "_initialize" || exp.Name == "_start" {
+			t.Fatalf("ExportedFunctions included lifecycle entry %q", exp.Name)
 		}
-		if _, ok := want[name]; ok {
-			want[name] = true
+		if _, ok := want[exp.Name]; ok {
+			want[exp.Name] = true
 		}
 	}
 	for name, seen := range want {

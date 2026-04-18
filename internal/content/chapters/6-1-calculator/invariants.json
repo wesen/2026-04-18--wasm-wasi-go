@@ -1,0 +1,12 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["add", "sub", "mul", "div"],
+  "reactorInvokeReturns": [
+    {"name": "add", "params": [2, 3], "expect": [5]},
+    {"name": "sub", "params": [10, 4], "expect": [6]},
+    {"name": "mul", "params": [7, 6], "expect": [42]},
+    {"name": "div", "params": [100, 4], "expect": [25]},
+    {"name": "div", "params": [10, 0], "expect": [-1]}
+  ]
+}

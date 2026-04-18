@@ -231,15 +231,38 @@ func (i *Instance) Close() error {
 	return err
 }
 
-// ExportedFunctions returns the names of exported functions other than the
-// WASI lifecycle entrypoints, so the frontend can render them as buttons.
-func (i *Instance) ExportedFunctions() []string {
-	names := make([]string, 0)
-	for name := range i.module.ExportedFunctionDefinitions() {
+// ExportInfo describes one exported function in enough detail for the UI to
+// render parameter inputs. Types are the raw WebAssembly value-type names
+// ("i32", "i64", "f32", "f64"); the frontend interprets them as numeric
+// kinds when building input fields.
+type ExportInfo struct {
+	Name    string   `json:"name"`
+	Params  []string `json:"params"`
+	Results []string `json:"results"`
+}
+
+// ExportedFunctions returns the user-defined exports, filtered of the WASI
+// lifecycle entrypoints, so the frontend can render one button per export
+// with the right number of parameter inputs.
+func (i *Instance) ExportedFunctions() []ExportInfo {
+	out := make([]ExportInfo, 0)
+	for name, def := range i.module.ExportedFunctionDefinitions() {
 		if name == "_initialize" || name == "_start" {
 			continue
 		}
-		names = append(names, name)
+		out = append(out, ExportInfo{
+			Name:    name,
+			Params:  valueTypeNames(def.ParamTypes()),
+			Results: valueTypeNames(def.ResultTypes()),
+		})
+	}
+	return out
+}
+
+func valueTypeNames(vs []api.ValueType) []string {
+	names := make([]string, 0, len(vs))
+	for _, v := range vs {
+		names = append(names, api.ValueTypeName(v))
 	}
 	return names
 }

@@ -158,7 +158,7 @@ func assertReactor(t *testing.T, wasm []byte, ch *content.Chapter, inv content.I
 	for _, name := range inv.ReactorExpectExports {
 		found := false
 		for _, exp := range inst.ExportedFunctions() {
-			if exp == name {
+			if exp.Name == name {
 				found = true
 			}
 		}
@@ -180,9 +180,13 @@ func assertReactor(t *testing.T, wasm []byte, ch *content.Chapter, inv content.I
 				i, a.Name, len(res.Result), len(a.Expect), res.Result)
 		}
 		for j, want := range a.Expect {
-			if int64(res.Result[j]) != want {
+			// Wasm i32 values come back as uint64 with the low 32 bits set.
+			// Sign-extend through int32 so invariants can assert negative
+			// returns like a divide-by-zero sentinel of -1.
+			got := int64(int32(res.Result[j]))
+			if got != want {
 				t.Fatalf("invoke[%d] %s result[%d]=%d want %d",
-					i, a.Name, j, int64(res.Result[j]), want)
+					i, a.Name, j, got, want)
 			}
 		}
 	}

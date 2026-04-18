@@ -21,9 +21,9 @@ type instanceCreateRequest struct {
 }
 
 type instanceCreateResponse struct {
-	InstanceID string          `json:"instanceId"`
-	Events     []runwasm.Event `json:"events"`
-	Exports    []string        `json:"exports"`
+	InstanceID string               `json:"instanceId"`
+	Events     []runwasm.Event      `json:"events"`
+	Exports    []runwasm.ExportInfo `json:"exports"`
 }
 
 type instanceInvokeRequest struct {

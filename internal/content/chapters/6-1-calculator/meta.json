@@ -1,0 +1,7 @@
+{
+  "slug": "6-1-calculator",
+  "title": "6.1 — A calculator",
+  "part": 6,
+  "order": 1,
+  "summary": "A four-function reactor with typed parameters. The reader calls each export with their own inputs."
+}
