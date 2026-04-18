@@ -1,0 +1,7 @@
+{
+  "slug": "2-2-preopens",
+  "title": "2.2 — Writable preopens",
+  "part": 2,
+  "order": 2,
+  "summary": "A writable preopen turns a WASI module into a tiny library with its own disk. Writes from one invocation survive to be read by the next."
+}

@@ -51,6 +51,7 @@ func New() (http.Handler, error) {
 	mux.HandleFunc("POST /api/instance/{id}/invoke", s.handleInstanceInvoke)
 	mux.HandleFunc("DELETE /api/instance/{id}", s.handleInstanceDelete)
 	mux.HandleFunc("GET /api/instance/{id}/memory", s.handleInstanceMemory)
+	mux.HandleFunc("GET /api/instance/{id}/preopen", s.handleInstancePreopen)
 	mux.HandleFunc("GET /api/chapters", s.handleChaptersIndex)
 	mux.HandleFunc("GET /api/chapters/{slug}", s.handleChapterGet)
 

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing/fstest"
 	"time"
@@ -26,6 +28,8 @@ type Instance struct {
 	module    api.Module
 	stdout    *eventCapturingWriter
 	stderr    *eventCapturingWriter
+	hostDirs  map[string]string // guest path → host scratch dir (writable preopens)
+	cleanupFs func()            // removes any materialized host dirs on Close
 	closeOnce sync.Once
 	closed    bool
 
@@ -81,7 +85,12 @@ func NewInstance(ctx context.Context, wasm []byte, cfg RunConfig) (*Instance, []
 	stdout := &eventCapturingWriter{kind: EventStdout, emit: emit, enabled: cfg.AllowStdout}
 	stderr := &eventCapturingWriter{kind: EventStderr, emit: emit, enabled: cfg.AllowStderr}
 
-	modCfg := buildModuleConfig(cfg, stdout, stderr).WithStartFunctions()
+	modCfg, hostDirs, cleanupFs, err := buildModuleConfig(cfg, stdout, stderr)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	modCfg = modCfg.WithStartFunctions()
 
 	compiled, err := runtime.CompileModule(listenerCtx, wasm)
 	if err != nil {
@@ -115,10 +124,12 @@ func NewInstance(ctx context.Context, wasm []byte, cfg RunConfig) (*Instance, []
 	emit(EventInstantiateOK, nil)
 
 	inst := &Instance{
-		runtime: runtime,
-		module:  mod,
-		stdout:  stdout,
-		stderr:  stderr,
+		runtime:   runtime,
+		module:    mod,
+		stdout:    stdout,
+		stderr:    stderr,
+		hostDirs:  hostDirs,
+		cleanupFs: cleanupFs,
 	}
 	return inst, events, nil
 }
@@ -247,7 +258,8 @@ func (i *Instance) MemorySize() uint32 {
 	return mem.Size()
 }
 
-// Close releases the underlying runtime. Safe to call multiple times.
+// Close releases the underlying runtime and cleans up any host scratch
+// dirs materialized for writable preopens. Safe to call multiple times.
 func (i *Instance) Close() error {
 	var err error
 	i.closeOnce.Do(func() {
@@ -258,8 +270,21 @@ func (i *Instance) Close() error {
 		if i.runtime != nil {
 			err = i.runtime.Close(context.Background())
 		}
+		if i.cleanupFs != nil {
+			i.cleanupFs()
+		}
 	})
 	return err
+}
+
+// HostDirs returns the guest-path → host-path map for writable preopens.
+// Handlers use this to read guest writes back out of the scratch dir.
+func (i *Instance) HostDirs() map[string]string {
+	out := make(map[string]string, len(i.hostDirs))
+	for k, v := range i.hostDirs {
+		out[k] = v
+	}
+	return out
 }
 
 // ExportInfo describes one exported function in enough detail for the UI to
@@ -299,7 +324,10 @@ func valueTypeNames(vs []api.ValueType) []string {
 }
 
 // buildModuleConfig is extracted from Run so Instance can share it.
-func buildModuleConfig(cfg RunConfig, stdout, stderr *eventCapturingWriter) wazero.ModuleConfig {
+// Returns the config, a map of guest→host scratch paths for writable
+// preopens (so the caller can read them back later), and a cleanup
+// closure that removes any materialized host dirs.
+func buildModuleConfig(cfg RunConfig, stdout, stderr *eventCapturingWriter) (wazero.ModuleConfig, map[string]string, func(), error) {
 	modCfg := wazero.NewModuleConfig().
 		WithName("").
 		WithStdout(stdout).
@@ -320,10 +348,37 @@ func buildModuleConfig(cfg RunConfig, stdout, stderr *eventCapturingWriter) waze
 	} else {
 		modCfg = modCfg.WithRandSource(zeroReader{})
 	}
+
+	hostDirs := map[string]string{}
+	var createdDirs []string
+	cleanup := func() {
+		for _, dir := range createdDirs {
+			_ = os.RemoveAll(dir)
+		}
+	}
+
 	if len(cfg.Preopens) > 0 {
 		fsCfg := wazero.NewFSConfig()
 		for _, p := range cfg.Preopens {
 			switch {
+			case len(p.Files) > 0 && p.Writable:
+				// Materialize into a host temp dir so the guest's writes
+				// survive the mount boundary. Tracked for cleanup and for
+				// post-run inspection by the caller.
+				dir, err := os.MkdirTemp("", "textbook-preopen-*")
+				if err != nil {
+					cleanup()
+					return modCfg, nil, nil, fmt.Errorf("mktemp preopen: %w", err)
+				}
+				createdDirs = append(createdDirs, dir)
+				for name, contents := range p.Files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+						cleanup()
+						return modCfg, nil, nil, fmt.Errorf("seed preopen %s: %w", name, err)
+					}
+				}
+				hostDirs[p.Guest] = dir
+				fsCfg = fsCfg.WithDirMount(dir, p.Guest)
 			case len(p.Files) > 0:
 				mapfs := make(fstest.MapFS, len(p.Files))
 				for name, contents := range p.Files {
@@ -338,5 +393,5 @@ func buildModuleConfig(cfg RunConfig, stdout, stderr *eventCapturingWriter) waze
 		}
 		modCfg = modCfg.WithFSConfig(fsCfg)
 	}
-	return modCfg
+	return modCfg, hostDirs, cleanup, nil
 }

@@ -1,0 +1,11 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["writeNote", "readNote"],
+  "reactorInvokeReturns": [
+    {"name": "writeNote", "params": [1], "expect": [1]},
+    {"name": "writeNote", "params": [2], "expect": [2]},
+    {"name": "writeNote", "params": [3], "expect": [3]},
+    {"name": "readNote", "expect": [24]}
+  ]
+}

@@ -18,16 +18,20 @@ import (
 	"github.com/tetratelabs/wazero/sys"
 )
 
-// Preopen describes a filesystem made available to the guest. Exactly one of
-// Host or Files must be set. Host mounts a directory on the server's filesystem
-// (used for the reader's sandbox scratch dir). Files builds an in-memory
-// fstest.MapFS from inline content, which is sufficient for capability-grant
-// demos where we want each run to be deterministic and side-effect free.
+// Preopen describes a filesystem made available to the guest. Three forms:
+//
+//  1. Files only, Writable=false: read-only fstest.MapFS for capability-grant
+//     demos (Ch 2.1).
+//  2. Files + Writable=true: per-instance host temp dir seeded with Files,
+//     mounted writable so the guest's writes land back in the same dir and
+//     can be read back on subsequent invocations (Ch 2.2).
+//  3. Host path set: mount an existing host dir; caller controls lifecycle.
 type Preopen struct {
 	Guest    string            `json:"guest"`
 	Host     string            `json:"host,omitempty"`
 	Files    map[string]string `json:"files,omitempty"`
 	ReadOnly bool              `json:"readOnly,omitempty"`
+	Writable bool              `json:"writable,omitempty"`
 }
 
 type InvokeSpec struct {
