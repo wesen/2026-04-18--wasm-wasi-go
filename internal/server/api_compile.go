@@ -12,10 +12,11 @@ import (
 )
 
 type compileRequest struct {
-	Source    string   `json:"source"`
-	Target    string   `json:"target,omitempty"`
-	BuildMode string   `json:"buildMode,omitempty"`
-	GoFlags   []string `json:"goFlags,omitempty"`
+	Source    string            `json:"source,omitempty"`
+	Files     map[string]string `json:"files,omitempty"`
+	Target    string            `json:"target,omitempty"`
+	BuildMode string            `json:"buildMode,omitempty"`
+	GoFlags   []string          `json:"goFlags,omitempty"`
 }
 
 type compileResponse struct {
@@ -41,12 +42,16 @@ func (s *srv) handleCompile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("decode: %v", err))
 		return
 	}
-	if req.Source == "" {
-		writeErr(w, http.StatusBadRequest, "source is required")
+	if req.Source == "" && len(req.Files) == 0 {
+		writeErr(w, http.StatusBadRequest, "either source or files is required")
 		return
 	}
-	if len(req.Source) > maxSourceBytes {
-		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("source exceeds %d bytes", maxSourceBytes))
+	total := len(req.Source)
+	for _, v := range req.Files {
+		total += len(v)
+	}
+	if total > maxSourceBytes {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("sources exceed %d bytes", maxSourceBytes))
 		return
 	}
 
@@ -64,6 +69,7 @@ func (s *srv) handleCompile(w http.ResponseWriter, r *http.Request) {
 
 	result, err := s.compiler.Build(ctx, compile.Request{
 		Source:    req.Source,
+		Files:     req.Files,
 		Target:    target,
 		BuildMode: mode,
 		GoFlags:   req.GoFlags,

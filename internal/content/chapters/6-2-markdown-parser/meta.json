@@ -1,0 +1,7 @@
+{
+  "slug": "6-2-markdown-parser",
+  "title": "6.2 — A Markdown parser",
+  "part": 6,
+  "order": 2,
+  "summary": "A small parser split across two files, compiled into one reactor module. Demonstrates multi-file chapters and realistic binary size."
+}

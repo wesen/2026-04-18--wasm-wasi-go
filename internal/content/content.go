@@ -73,12 +73,17 @@ type ReactorInvokeAssertion struct {
 }
 
 // Chapter bundles what the HTTP layer and the content-CI loop need at once.
+// StarterGo is the single-file shorthand (chapters with exactly one
+// starter.go file). StarterFiles is populated when the chapter ships a
+// starter/ subdirectory with multiple .go files — e.g. case studies that
+// split the example across files for readability.
 type Chapter struct {
-	Meta       Meta         `json:"meta"`
-	IntroMD    string       `json:"introMd"`
-	StarterGo  string       `json:"starterGo"`
-	Host       HostDefaults `json:"host"`
-	Invariants Invariants   `json:"-"`
+	Meta         Meta              `json:"meta"`
+	IntroMD      string            `json:"introMd"`
+	StarterGo    string            `json:"starterGo,omitempty"`
+	StarterFiles map[string]string `json:"starterFiles,omitempty"`
+	Host         HostDefaults      `json:"host"`
+	Invariants   Invariants        `json:"-"`
 }
 
 // Load walks the embedded FS and returns all chapters sorted by (Part, Order).
@@ -126,9 +131,29 @@ func loadOne(dir string) (*Chapter, error) {
 	if err != nil {
 		intro = []byte{}
 	}
-	starter, err := read("starter.go")
-	if err != nil {
-		return nil, fmt.Errorf("starter.go: %w", err)
+
+	// Multi-file starter: presence of chapters/<slug>/starter/ directory.
+	// Falls through to the single-file path if the dir isn't there.
+	starterFiles := map[string]string{}
+	subdir := path.Join("chapters", dir, "starter")
+	if entries, err := fs.ReadDir(chaptersFS, subdir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+				continue
+			}
+			b, err := fs.ReadFile(chaptersFS, path.Join(subdir, e.Name()))
+			if err != nil {
+				return nil, fmt.Errorf("read %s: %w", e.Name(), err)
+			}
+			starterFiles[e.Name()] = string(b)
+		}
+	}
+	var starter []byte
+	if len(starterFiles) == 0 {
+		starter, err = read("starter.go")
+		if err != nil {
+			return nil, fmt.Errorf("starter.go: %w", err)
+		}
 	}
 	hostRaw, err := read("host.json")
 	if err != nil {
@@ -146,13 +171,18 @@ func loadOne(dir string) (*Chapter, error) {
 	if err := json.Unmarshal(invRaw, &inv); err != nil {
 		return nil, fmt.Errorf("invariants.json decode: %w", err)
 	}
-	return &Chapter{
+	ch := &Chapter{
 		Meta:       meta,
 		IntroMD:    string(intro),
-		StarterGo:  string(starter),
 		Host:       host,
 		Invariants: inv,
-	}, nil
+	}
+	if len(starterFiles) > 0 {
+		ch.StarterFiles = starterFiles
+	} else {
+		ch.StarterGo = string(starter)
+	}
+	return ch, nil
 }
 
 // Index is the lightweight view sent on GET /api/chapters.

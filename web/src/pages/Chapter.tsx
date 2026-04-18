@@ -138,7 +138,8 @@ type ChapterBundle = {
     summary: string;
   };
   introMd: string;
-  starterGo: string;
+  starterGo?: string;
+  starterFiles?: Record<string, string>;
   host: {
     target: Target;
     buildMode: BuildMode;
@@ -156,7 +157,12 @@ export function Chapter() {
   const { slug } = useParams();
 
   const [bundle, setBundle] = useState<ChapterBundle | null>(null);
+  // Single-file: source holds the text, files is null.
+  // Multi-file: files is a { name: contents } map; source mirrors
+  // files[activeFile] so the debounced compile doesn't need to know.
   const [source, setSource] = useState<string>(DEFAULT_SOURCE);
+  const [files, setFiles] = useState<Record<string, string> | null>(null);
+  const [activeFile, setActiveFile] = useState<string | null>(null);
   const [target, setTarget] = useState<Target>("wasip1");
   const [buildMode, setBuildMode] = useState<BuildMode>("command");
   const [host, setHost] = useState<HostConfig>({
@@ -181,7 +187,17 @@ export function Chapter() {
         const j = (await r.json()) as ChapterBundle;
         if (cancelled) return;
         setBundle(j);
-        setSource(j.starterGo);
+        if (j.starterFiles && Object.keys(j.starterFiles).length > 0) {
+          setFiles(j.starterFiles);
+          const names = Object.keys(j.starterFiles).sort();
+          const first = names.includes("main.go") ? "main.go" : names[0];
+          setActiveFile(first);
+          setSource(j.starterFiles[first]);
+        } else {
+          setFiles(null);
+          setActiveFile(null);
+          setSource(j.starterGo ?? DEFAULT_SOURCE);
+        }
         setTarget(j.host.target);
         setBuildMode(j.host.buildMode);
         setHost({
@@ -244,10 +260,19 @@ export function Chapter() {
       setCompiling(true);
       setCompileError(null);
       try {
+        // Multi-file chapters send the whole files map so the compile
+        // service writes every file to the scratch dir. `src` is the live
+        // buffer for the active tab; we overlay it onto files[activeFile].
+        const body: Record<string, unknown> = { target, buildMode };
+        if (files && activeFile) {
+          body.files = { ...files, [activeFile]: src };
+        } else {
+          body.source = src;
+        }
         const r = await fetch("/api/compile", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ source: src, target, buildMode }),
+          body: JSON.stringify(body),
           signal: ctrl.signal,
         });
         if (!r.ok) throw new Error(`${r.status}: ${await r.text()}`);
@@ -266,7 +291,7 @@ export function Chapter() {
         setCompiling(false);
       }
     },
-    [target, buildMode, fetchInspections],
+    [target, buildMode, fetchInspections, files, activeFile],
   );
 
   useEffect(() => {
@@ -515,8 +540,41 @@ export function Chapter() {
               </select>
             </label>
           </div>
+          {files && activeFile && (
+            <div className="flex flex-wrap gap-1 border-b border-neutral-300">
+              {Object.keys(files)
+                .sort()
+                .map((name) => (
+                  <button
+                    key={name}
+                    className={
+                      "rounded-t border border-b-0 px-2 py-0.5 font-mono text-xs " +
+                      (name === activeFile
+                        ? "bg-white border-neutral-300"
+                        : "bg-neutral-100 border-transparent text-neutral-500 hover:bg-neutral-200")
+                    }
+                    onClick={() => {
+                      // Persist the active buffer back into files so the
+                      // other tab's contents are preserved when we switch.
+                      setFiles((prev) =>
+                        prev
+                          ? { ...prev, [activeFile]: source }
+                          : prev,
+                      );
+                      setActiveFile(name);
+                      setSource(files[name]);
+                    }}
+                  >
+                    {name}
+                  </button>
+                ))}
+            </div>
+          )}
           <textarea
-            className="h-96 w-full resize-none rounded border p-2 font-mono text-xs"
+            className={
+              "h-96 w-full resize-none border p-2 font-mono text-xs " +
+              (files ? "rounded-b" : "rounded")
+            }
             value={source}
             spellCheck={false}
             onChange={(e) => setSource(e.target.value)}

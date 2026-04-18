@@ -148,6 +148,77 @@ func main() {}
 	}
 }
 
+func TestBuild_MultiFile(t *testing.T) {
+	svc := newService(t)
+	req := compile.Request{
+		Target: compile.TargetWASIP1,
+		Files: map[string]string{
+			"main.go": `package main
+
+import "fmt"
+
+func main() {
+	fmt.Println(greet("world"))
+}
+`,
+			"greet.go": `package main
+
+func greet(name string) string { return "hello, " + name }
+`,
+		},
+	}
+	r, err := svc.Build(context.Background(), req)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if r.ExitCode != 0 {
+		t.Fatalf("multi-file build failed: %s", r.Stderr)
+	}
+	if !strings.HasPrefix(string(r.Wasm[:4]), wasmMagic) {
+		t.Fatalf("output is not wasm")
+	}
+}
+
+func TestBuild_MultiFileCacheKey(t *testing.T) {
+	svc := newService(t)
+	req := compile.Request{
+		Target: compile.TargetWASIP1,
+		Files: map[string]string{
+			"a.go": "package main\nfunc main(){}\n",
+			"b.go": "package main\nfunc helper() int { return 1 }\n",
+		},
+	}
+	r1, err := svc.Build(context.Background(), req)
+	if err != nil {
+		t.Fatalf("first build: %v", err)
+	}
+	// Reorder the map (not observable since Go maps don't have order)
+	// but also prove identical content gives an identical cache entry.
+	r2, err := svc.Build(context.Background(), req)
+	if err != nil {
+		t.Fatalf("second build: %v", err)
+	}
+	if r1 != r2 {
+		t.Fatalf("cache miss: pointers differ")
+	}
+
+	// Changing one file gives a new key.
+	req2 := compile.Request{
+		Target: compile.TargetWASIP1,
+		Files: map[string]string{
+			"a.go": "package main\nfunc main(){}\n",
+			"b.go": "package main\nfunc helper() int { return 2 }\n",
+		},
+	}
+	r3, err := svc.Build(context.Background(), req2)
+	if err != nil {
+		t.Fatalf("third build: %v", err)
+	}
+	if r3 == r1 {
+		t.Fatalf("cache hit despite differing contents")
+	}
+}
+
 func min(a, b int) int {
 	if a < b {
 		return a

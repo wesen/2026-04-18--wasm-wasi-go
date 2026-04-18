@@ -44,6 +44,7 @@ func TestChapters_InvariantsHold(t *testing.T) {
 
 			r, err := svc.Build(context.Background(), compile.Request{
 				Source:    ch.StarterGo,
+				Files:     ch.StarterFiles,
 				Target:    target,
 				BuildMode: buildMode,
 			})

@@ -32,7 +32,13 @@ const (
 )
 
 type Request struct {
+	// Source is a convenience for the single-file case; it's written as
+	// main.go. Ignored when Files is non-empty.
 	Source    string
+	// Files, when non-empty, is the definitive set of sources for this
+	// compilation. Keys are filenames relative to the scratch dir (e.g.
+	// "main.go", "parser.go"). All files must live in the same Go package.
+	Files     map[string]string
 	Target    Target
 	BuildMode BuildMode
 	GoFlags   []string
@@ -170,8 +176,19 @@ func (s *Service) runBuild(ctx context.Context, req Request, key string) (*Resul
 	}
 	defer os.RemoveAll(dir)
 
-	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(req.Source), 0o644); err != nil {
-		return nil, fmt.Errorf("write main.go: %w", err)
+	files := req.Files
+	if len(files) == 0 {
+		files = map[string]string{"main.go": req.Source}
+	}
+	for name, contents := range files {
+		// Guard against path traversal and accidental subdirectories; every
+		// file lands in the scratch dir flat.
+		if strings.ContainsAny(name, `/\`) {
+			return nil, fmt.Errorf("file name %q must be a bare filename", name)
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o644); err != nil {
+			return nil, fmt.Errorf("write %s: %w", name, err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(s.modFileTemplate), 0o644); err != nil {
 		return nil, fmt.Errorf("write go.mod: %w", err)
@@ -249,7 +266,22 @@ func (s *Service) cacheKey(req Request) string {
 		h.Write([]byte(f))
 		h.Write([]byte{0})
 	}
-	h.Write([]byte(req.Source))
+	// Sort filenames so a cache hit is order-independent.
+	if len(req.Files) > 0 {
+		names := make([]string, 0, len(req.Files))
+		for name := range req.Files {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			h.Write([]byte(name))
+			h.Write([]byte{0})
+			h.Write([]byte(req.Files[name]))
+			h.Write([]byte{0})
+		}
+	} else {
+		h.Write([]byte(req.Source))
+	}
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 

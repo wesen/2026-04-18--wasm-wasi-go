@@ -1,0 +1,8 @@
+{
+  "expectCompileSuccess": true,
+  "expectImportNamespaces": ["wasi_snapshot_preview1"],
+  "reactorExpectExports": ["lineCount", "firstHeading"],
+  "reactorInvokeReturns": [
+    {"name": "lineCount", "expect": [6]}
+  ]
+}
