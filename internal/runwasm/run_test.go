@@ -230,6 +230,62 @@ func main() {
 	}
 }
 
+func TestRun_Preopen_FilesRead(t *testing.T) {
+	// The classic Ch. 2.1 demonstration: the same source can't read the file
+	// until the host grants the /data preopen.
+	src := `package main
+
+import (
+	"fmt"
+	"os"
+)
+
+func main() {
+	data, err := os.ReadFile("/data/hello.txt")
+	if err != nil {
+		fmt.Printf("READ FAILED: %v\n", err)
+		return
+	}
+	fmt.Printf("READ OK: %s", data)
+}
+`
+	wasm := compileSource(t, src, compile.BuildCommand)
+	runner := runwasm.New()
+
+	t.Run("without preopen", func(t *testing.T) {
+		r, err := runner.Run(context.Background(), wasm, runwasm.RunConfig{
+			AllowStdout: true,
+			AllowClock:  true,
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if !strings.Contains(r.Stdout, "READ FAILED") {
+			t.Fatalf("expected READ FAILED when no preopen; stdout=%q", r.Stdout)
+		}
+	})
+
+	t.Run("with /data preopen", func(t *testing.T) {
+		r, err := runner.Run(context.Background(), wasm, runwasm.RunConfig{
+			AllowStdout: true,
+			AllowClock:  true,
+			Preopens: []runwasm.Preopen{
+				{
+					Guest: "/data",
+					Files: map[string]string{"hello.txt": "world\n"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
+		if !strings.Contains(r.Stdout, "READ OK: world") {
+			t.Fatalf("expected READ OK: world...; stdout=%q stderr=%q",
+				r.Stdout, r.Stderr)
+		}
+	})
+}
+
 func TestRun_Timeout(t *testing.T) {
 	// A loop that calls fd_write forces wazero to re-check the context
 	// between every WASI call. time.Sleep would route through wazero's

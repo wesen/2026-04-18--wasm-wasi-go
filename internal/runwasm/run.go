@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"testing/fstest"
 	"time"
 
 	"github.com/tetratelabs/wazero"
@@ -17,15 +18,21 @@ import (
 	"github.com/tetratelabs/wazero/sys"
 )
 
+// Preopen describes a filesystem made available to the guest. Exactly one of
+// Host or Files must be set. Host mounts a directory on the server's filesystem
+// (used for the reader's sandbox scratch dir). Files builds an in-memory
+// fstest.MapFS from inline content, which is sufficient for capability-grant
+// demos where we want each run to be deterministic and side-effect free.
 type Preopen struct {
-	Guest    string
-	Host     string
-	ReadOnly bool
+	Guest    string            `json:"guest"`
+	Host     string            `json:"host,omitempty"`
+	Files    map[string]string `json:"files,omitempty"`
+	ReadOnly bool              `json:"readOnly,omitempty"`
 }
 
 type InvokeSpec struct {
-	Name   string
-	Params []uint64
+	Name   string   `json:"name"`
+	Params []uint64 `json:"params,omitempty"`
 }
 
 type RunConfig struct {
@@ -161,9 +168,16 @@ func (Runner) Run(ctx context.Context, wasm []byte, cfg RunConfig) (*Result, err
 	if len(cfg.Preopens) > 0 {
 		fsCfg := wazero.NewFSConfig()
 		for _, p := range cfg.Preopens {
-			if p.ReadOnly {
+			switch {
+			case len(p.Files) > 0:
+				mapfs := make(fstest.MapFS, len(p.Files))
+				for name, contents := range p.Files {
+					mapfs[name] = &fstest.MapFile{Data: []byte(contents)}
+				}
+				fsCfg = fsCfg.WithFSMount(mapfs, p.Guest)
+			case p.Host != "" && p.ReadOnly:
 				fsCfg = fsCfg.WithReadOnlyDirMount(p.Host, p.Guest)
-			} else {
+			case p.Host != "":
 				fsCfg = fsCfg.WithDirMount(p.Host, p.Guest)
 			}
 		}

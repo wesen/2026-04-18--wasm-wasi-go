@@ -66,14 +66,17 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 5 — Capability toggles
 
-*Exit criterion: Chapter 2.1 ("ambient authority denied") works fully; un-ticking stdout stops output; granting a preopen unblocks file reads.*
+*Exit criterion: Chapter 2.1 ("ambient authority denied") works fully; un-ticking stdout stops output; granting a preopen unblocks file reads.* ✅
 
-- [ ] `<HostPanel>`: toggles for stdout/stderr/clock/random, args/env editor, preopen editor (guest path + host path, read-only checkbox)
-- [ ] Wire host config changes to re-run (no recompile) path
-- [ ] `FSConfig` builder: per-preopen `WithDirMount` or `WithReadOnlyDirMount`
-- [ ] Sandboxed host-side scratch dir per session (LRU evict)
-- [ ] `<CapabilityMap>` visualization — lines appear only when granted
-- [ ] Content: Ch. 2.1, Ch. 2.2, Ch. 2.3 starter + invariants
+- [x] Host toggles for stdout/stderr/clock/random already from Phase 2 + Phase 4; confirmed they flip the module's observed behavior on re-run without recompile
+- [x] `<PreopensEditor>`: add/remove preopen entries with guest path + inline files map (name → contents) + read-only checkbox
+- [x] `FSConfig` builder: `WithFSMount(fstest.MapFS, guestPath)` when inline `Files` are supplied; falls back to `WithDirMount`/`WithReadOnlyDirMount` for future host-path scenarios
+- [x] ~~Sandboxed host-side scratch dir per session~~ → in-memory `fstest.MapFS` per run. Deterministic, no cleanup, no cross-run side effects. Host-dir mount is kept as a future option (e.g. for writable scratch chapters).
+- [x] Host `Preopens []Preopen` shape carries `{guest, host?, files?, readOnly?}` with proper JSON tags
+- [x] Integration test `TestRun_Preopen_FilesRead` — same `os.ReadFile("/data/hello.txt")` compile: "READ FAILED" with no preopen, "READ OK: world" with preopen
+- [x] End-to-end via `POST /api/run/stream`: without preopen → `Bad file number`; with `{"guest":"/data","files":{"hello.txt":"world from preopen"}}` → `READ OK: world from preopen`
+- [ ] `<CapabilityMap>` visualization (deferred — the stdout/preopen lines appear/disappear on the existing toggle row already gives the signal)
+- [ ] Content registry (chapters `meta.json`/`starter.go`/`host.json`/`invariants.json`) deferred to Phase 8
 
 ## Phase 6 — Reactor mode + persistent state
 

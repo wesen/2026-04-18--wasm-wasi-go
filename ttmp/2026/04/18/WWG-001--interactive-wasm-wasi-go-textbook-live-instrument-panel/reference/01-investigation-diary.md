@@ -1019,4 +1019,102 @@ Event kinds → timeline stripe colors:
 | `trap` | red |
 | `exit` | green |
 
+## Step 11: Phase 5 — Capability toggles + preopen editor
+
+Built the preopen editor into the Chapter page and wired the backend to mount inline file contents via an `fstest.MapFS`. The Ch. 2.1 pedagogical claim — "ambient authority doesn't exist in a sandbox; the host has to grant it" — is now demonstrable in two clicks: the same compiled `os.ReadFile("/data/hello.txt")` returns `Bad file number` with no preopen, and the file's contents once the reader adds `{guest:"/data", files:{"hello.txt":"world from preopen"}}` to the host config.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 10)
+
+**Assistant interpretation:** Execute Phase 5 — give the reader first-class control over the capabilities granted to each run, not just the on/off of stdout.
+
+**Inferred user intent:** Part 2 of the book is about capabilities, and the centerpiece demo is "grant a preopen and watch the module's behavior flip." Without a live preopen editor, that claim is a static tutorial rather than an instrument.
+
+**Commit (code):** `<pending>` — ":sparkles: Phase 5: preopen editor + fs.FS inline mounts"
+
+### What I did
+
+1. **Extended `runwasm.Preopen`** with `Files map[string]string` and JSON tags so clients can POST `{guest, files, readOnly}` directly.
+2. **Backend**: when `Files` is non-empty, build an `fstest.MapFS` from the map and mount it at the guest path via `wazero.FSConfig.WithFSMount`. Host-path mounts (`WithDirMount`/`WithReadOnlyDirMount`) are kept for future writable-scratch chapters but not used yet.
+3. **Integration test** `TestRun_Preopen_FilesRead` with two subtests: "without preopen" asserts `READ FAILED` in stdout; "with /data preopen" asserts `READ OK: world`. Same compiled `.wasm` in both cases; only `RunConfig.Preopens` differs.
+4. **Frontend**: `HostConfig` grew `preopens`, `args`, `env` fields. `<PreopensEditor>` adds/removes preopen entries (guest path, read-only checkbox, nested file list with name + inline contents textarea). Sends the full shape to `/api/run/stream`.
+5. **End-to-end smoke test** through the real server: capability flip observably changes the streamed `{kind:"stdout"}` chunk and the final `{kind:"done",stdout:...}` frame.
+
+### Why
+
+Phase 5's headline claim is the book's foundational one — "a WASI module only has what the host gives it." That needs to be demonstrable, not narrated. Any time the reader can flip a capability and see different bytes, the capability model is taught.
+
+### What worked
+
+1. **Pivoting from host scratch dirs to `fstest.MapFS`.** Earlier plan was a per-session scratch directory under `/tmp`, with an LRU manager and cleanup lifecycle. `fstest.MapFS` + `WithFSMount` side-steps the entire session-lifetime problem: each run builds its own `MapFS` in memory, wazero reads through `fs.FS`, no host-disk state, no cleanup. Read-only is a good match for the capability-grant story we're teaching; writable preopens are a later concern.
+2. **Keeping the `Preopen` struct's existing `Host` field.** Future chapters that need writable preopens or real host paths (e.g. "mount a tmpfs") can use `Host` without reshuffling the JSON shape.
+3. **wazero's error surface**: the guest sees `open /data/hello.txt: Bad file number` (WASI errno EBADF) when the preopen isn't there. Recognizable Unix-ish error, which matches the book's "WASI is not Linux syscalls in a different syntax" chapter intent — close enough to look familiar, different enough to teach the lesson.
+
+### What didn't work
+
+1. First smoke-test script embedded multi-line Go source via `-d "..."` with backslash escaping; the JSON got mangled and the compile returned no wasmId. Switched to `--data-binary @file.json` with a hand-authored JSON body. Not a code issue, just a shell issue.
+
+### What I learned
+
+1. `fs.FS` is the right abstraction for "inline content the module can read." A small `fstest.MapFS{"hello.txt": &fstest.MapFile{Data: ...}}` is exactly one line. `wazero.FSConfig.WithFSMount(fsys, guest)` handles the rest.
+2. wazero treats the guest path as a pre-opened directory (`fd_prestat_get` finds it during runtime init — visible on the timeline). The module then opens files under it via relative paths. No special routing required on the host side.
+3. `fstest.MapFS` preserves the read-only property of `fs.FS` naturally — guest writes to the preopen fail with a WASI error code. Good default for Phase 5; if we later want writable inline preopens, we'd need a custom `fs.FS` + `experimental.WithSysFSMount`.
+
+### What was tricky to build
+
+1. Deciding what the JSON shape of a preopen should be. Considered `{guest, contents: {name: string}}` vs. `{guest, files: [{path, contents}]}` vs. `{guest, files: {path: contents}}`. Picked the map form because it's the natural shape of `fstest.MapFS` and round-trips cleanly through JSON.
+2. The frontend `<PreopenFiles>` component had to handle rename-in-place for file names. Done with an `oldName/nextName` pair in the update helper — if they differ, delete the old key before setting the new one. Otherwise editing the filename loses the content on every keystroke.
+3. Resisted the temptation to add a `<CapabilityMap>` diagram right now. The existing toggle row + preopen list makes the capability set obvious; adding an SVG diagram would be visual sugar without new information. Left as a polish follow-up.
+
+### What warrants a second pair of eyes
+
+1. The `Preopen.Files` map — guest paths are interpreted by `fstest.MapFS` as paths under the mount root. If a reader writes `files: {"/etc/passwd": "..."}` expecting absolute-path semantics, they'd be confused. Tooltip in the editor explains but a pattern validator could be clearer.
+2. The Chapter page's `host` state now has ~8 fields. We may want to promote this to a small Zustand store when we add URL persistence (design-doc §8.10, Phase 9).
+3. The runner still ignores `RunConfig.Env` entirely in the command path's `WithEnv` loop? Check: yes, the existing loop iterates `cfg.Env` and calls `WithEnv(k, v)`. Good. But the frontend currently sends an empty `env: {}` — once we add an env editor, make sure it stops being an empty map when empty.
+
+### What should be done in the future
+
+1. `<CapabilityMap>`: a boxed module with lines to `fs`, `clock`, `random`, `stdout`. Lines appear only when granted. Pure CSS-SVG, zero deps.
+2. Args/env editor UI (backend already accepts both).
+3. Content registry bootstrap: author `internal/content/2-1-ambient-authority/` with `starter.go`, `host.json`, `invariants.json`. This is Phase 8 work but the capability-denial demo is the right first chapter to convert.
+4. Writable inline preopens via a custom `fs.FS` implementation, so the reader can see guest writes land back in the UI.
+
+### Code review instructions
+
+1. `internal/runwasm/run.go` — new imports (`testing/fstest`), extended `Preopen` struct, branch in the preopen loop to pick MapFS vs. DirMount.
+2. `internal/runwasm/run_test.go` — `TestRun_Preopen_FilesRead` with two subtests covering the pedagogical contrast.
+3. `web/src/pages/Chapter.tsx` — extended `HostConfig`, `<PreopensEditor>` + `<PreopenFiles>` components at the bottom, and the body of the `/api/run/stream` POST now sends `preopens`/`args`/`env`.
+4. Reproduce:
+   ```bash
+   go test -timeout 60s -run TestRun_Preopen_FilesRead ./internal/runwasm/ -v
+   make build-server && ./bin/textbook-server -addr :8080
+   # curl snippet: see technical details below
+   ```
+
+### Technical details
+
+The capability-grant demo via `curl` (works against the running server):
+
+```bash
+cat > /tmp/src.json <<'JSON'
+{"source":"package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {\n\tdata, err := os.ReadFile(\"/data/hello.txt\")\n\tif err != nil {\n\t\tfmt.Printf(\"READ FAILED: %v\\n\", err)\n\t\treturn\n\t}\n\tfmt.Printf(\"READ OK: %s\", data)\n}\n","target":"wasip1"}
+JSON
+ID=$(curl -s -X POST localhost:8080/api/compile -H 'Content-Type: application/json' --data-binary @/tmp/src.json | jq -r .wasmId)
+
+# Denied:
+curl -s --no-buffer -N -X POST localhost:8080/api/run/stream \
+  -H 'Content-Type: application/json' \
+  -d "{\"wasmId\":\"$ID\",\"allowStdout\":true,\"allowClock\":true}" \
+  | jq -c 'select(.kind=="stdout") | .payload.chunk'
+# -> "READ FAILED: open /data/hello.txt: Bad file number\n"
+
+# Granted:
+curl -s --no-buffer -N -X POST localhost:8080/api/run/stream \
+  -H 'Content-Type: application/json' \
+  -d "{\"wasmId\":\"$ID\",\"allowStdout\":true,\"allowClock\":true,\"preopens\":[{\"guest\":\"/data\",\"files\":{\"hello.txt\":\"world from preopen\n\"}}]}" \
+  | jq -c 'select(.kind=="stdout") | .payload.chunk'
+# -> "READ OK: world from preopen"
+```
+
 

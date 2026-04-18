@@ -29,11 +29,20 @@ type DoneFrame = {
   trapped: string;
 };
 
+type Preopen = {
+  guest: string;
+  files: Record<string, string>;
+  readOnly?: boolean;
+};
+
 type HostConfig = {
   allowStdout: boolean;
   allowStderr: boolean;
   allowClock: boolean;
   allowRandom: boolean;
+  args: string[];
+  env: Record<string, string>;
+  preopens: Preopen[];
 };
 
 type Section = {
@@ -108,6 +117,9 @@ export function Chapter() {
     allowStderr: true,
     allowClock: true,
     allowRandom: false,
+    args: [],
+    env: {},
+    preopens: [],
   });
 
   const [compileResult, setCompileResult] = useState<CompileResponse | null>(
@@ -194,7 +206,16 @@ export function Chapter() {
       const r = await fetch("/api/run/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ wasmId: compileResult.wasmId, ...host }),
+        body: JSON.stringify({
+          wasmId: compileResult.wasmId,
+          allowStdout: host.allowStdout,
+          allowStderr: host.allowStderr,
+          allowClock: host.allowClock,
+          allowRandom: host.allowRandom,
+          args: host.args,
+          env: host.env,
+          preopens: host.preopens,
+        }),
         signal: ctrl.signal,
       });
       if (!r.ok || !r.body) {
@@ -378,7 +399,7 @@ export function Chapter() {
               <label key={key} className="flex items-center gap-1">
                 <input
                   type="checkbox"
-                  checked={host[key]}
+                  checked={host[key] as boolean}
                   onChange={(e) =>
                     setHost((h) => ({ ...h, [key]: e.target.checked }))
                   }
@@ -407,6 +428,11 @@ export function Chapter() {
               {running ? "running…" : "run"}
             </button>
           </div>
+
+          <PreopensEditor
+            preopens={host.preopens}
+            onChange={(preopens) => setHost((h) => ({ ...h, preopens }))}
+          />
 
           <h2 className="mb-1 text-sm font-medium text-neutral-500">
             timeline ({events.length} event{events.length === 1 ? "" : "s"})
@@ -689,6 +715,136 @@ function SizemapPanel({ r }: { r: SizeReport }) {
           </li>
         ))}
       </ol>
+    </div>
+  );
+}
+
+function PreopensEditor({
+  preopens,
+  onChange,
+}: {
+  preopens: Preopen[];
+  onChange: (p: Preopen[]) => void;
+}) {
+  const addPreopen = () =>
+    onChange([
+      ...preopens,
+      { guest: "/data", files: { "hello.txt": "world\n" } },
+    ]);
+  const updatePreopen = (i: number, p: Preopen) =>
+    onChange(preopens.map((cur, j) => (i === j ? p : cur)));
+  const removePreopen = (i: number) =>
+    onChange(preopens.filter((_, j) => j !== i));
+
+  return (
+    <div className="mb-2 rounded border bg-neutral-50 p-2 text-xs">
+      <div className="mb-1 flex items-center gap-2">
+        <span className="text-neutral-500">preopens</span>
+        <button
+          className="rounded border px-2 py-0.5 hover:bg-neutral-100"
+          onClick={addPreopen}
+        >
+          + add
+        </button>
+        {preopens.length === 0 && (
+          <span className="italic text-neutral-400">
+            (none — filesystem calls return ENOENT / denied)
+          </span>
+        )}
+      </div>
+      {preopens.map((p, i) => (
+        <div key={i} className="mb-2 flex flex-col gap-1 border-l-2 border-neutral-300 pl-2">
+          <div className="flex items-center gap-2">
+            <span className="text-neutral-500">guest path</span>
+            <input
+              className="flex-1 rounded border px-1 py-0.5 font-mono"
+              value={p.guest}
+              onChange={(e) =>
+                updatePreopen(i, { ...p, guest: e.target.value })
+              }
+            />
+            <label className="flex items-center gap-1">
+              <input
+                type="checkbox"
+                checked={p.readOnly ?? false}
+                onChange={(e) =>
+                  updatePreopen(i, { ...p, readOnly: e.target.checked })
+                }
+              />
+              read-only
+            </label>
+            <button
+              className="rounded border px-2 py-0.5 hover:bg-red-50"
+              onClick={() => removePreopen(i)}
+            >
+              remove
+            </button>
+          </div>
+          <PreopenFiles
+            files={p.files}
+            onChange={(files) => updatePreopen(i, { ...p, files })}
+          />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PreopenFiles({
+  files,
+  onChange,
+}: {
+  files: Record<string, string>;
+  onChange: (f: Record<string, string>) => void;
+}) {
+  const entries = Object.entries(files);
+  const addFile = () => {
+    const name = `file${entries.length + 1}.txt`;
+    onChange({ ...files, [name]: "" });
+  };
+  const updateFile = (oldName: string, nextName: string, contents: string) => {
+    const next = { ...files };
+    if (oldName !== nextName) delete next[oldName];
+    next[nextName] = contents;
+    onChange(next);
+  };
+  const removeFile = (name: string) => {
+    const next = { ...files };
+    delete next[name];
+    onChange(next);
+  };
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center gap-2">
+        <span className="text-neutral-500">files</span>
+        <button
+          className="rounded border px-2 py-0.5 hover:bg-neutral-100"
+          onClick={addFile}
+        >
+          + file
+        </button>
+      </div>
+      {entries.map(([name, contents]) => (
+        <div key={name} className="mb-1 grid grid-cols-[160px_1fr_auto] gap-1">
+          <input
+            className="rounded border px-1 py-0.5 font-mono"
+            value={name}
+            onChange={(e) => updateFile(name, e.target.value, contents)}
+          />
+          <textarea
+            className="h-16 resize-none rounded border px-1 py-0.5 font-mono"
+            value={contents}
+            onChange={(e) => updateFile(name, name, e.target.value)}
+          />
+          <button
+            className="rounded border px-2 py-0.5 hover:bg-red-50"
+            onClick={() => removeFile(name)}
+          >
+            ×
+          </button>
+        </div>
+      ))}
     </div>
   );
 }
