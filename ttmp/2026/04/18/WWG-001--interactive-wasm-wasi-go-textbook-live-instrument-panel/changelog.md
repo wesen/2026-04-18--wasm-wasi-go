@@ -34,3 +34,14 @@ Phase 0 skeleton landed: Go server + Vite/React/TS SPA embed + Makefile. Exit cr
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/cmd/textbook-server/main.go — Entrypoint
 - /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/server.go — Handlers including wasm_exec.js passthrough
 
+
+## 2026-04-18
+
+Phase 1 landed: real go-build compile service with 5 passing integration tests (including //go:wasmexport reactor), POST /api/compile, GET /api/wasm/{id}, debounced Chapter playground (commit c82587e).
+
+### Related Files
+
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/compile/compile.go — Compile service; real go build with GOOS=wasip1|js
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/compile/compile_test.go — 5 integration tests hitting real go toolchain
+- /home/manuel/code/wesen/2026-04-18--wasm-wasi-go/internal/server/api_compile.go — POST /api/compile and GET /api/wasm/{id}
+
