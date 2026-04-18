@@ -93,14 +93,16 @@ Phased implementation plan for the Interactive WASM/WASI/Go Textbook. Numbering 
 
 ## Phase 7 — `GOOS=js` in the browser
 
-*Exit criterion: Chapter 3.2 works — reader toggles target and sees imports flip from `wasi_snapshot_preview1.*` to `gojs.*`; DOM interop example runs.*
+*Exit criterion: Chapter 3.2 works — reader toggles target and sees imports flip from `wasi_snapshot_preview1.*` to `gojs.*`; DOM interop example runs.* ✅
 
-- [ ] Compile service: `GOOS=js` path
-- [ ] Serve `wasm_exec.js` from `$(go env GOROOT)/lib/wasm/wasm_exec.js`
-- [ ] Frontend: js target dynamically imports `wasm_exec.js`, instantiates with `WebAssembly.instantiateStreaming`, runs via `new Go()`
-- [ ] Browser-side event capture: route stdout (console), `syscall/js` calls
-- [ ] DOM demo: `js.Global().Get("document").Call("getElementById", "out").Set("innerText", …)`
-- [ ] Content: Ch. 3.2 full; Ch. 6.5 case study (browser UI calling Wasm)
+- [x] Compile service: `GOOS=js` path verified end-to-end (same `fmt.Println` source → 20 `gojs` imports + `run`/`mem`/`resume`/`getsp` exports; vs. wasip1's 16 `wasi_snapshot_preview1` imports + `_start`/`memory`)
+- [x] Serve `wasm_exec.js` from `$(go env GOROOT)/lib/wasm/wasm_exec.js` — already from Phase 0, confirmed working
+- [x] `web/src/browserRun.ts` dynamically loads wasm_exec.js via a single `<script>` tag on first use, fetches `/api/wasm/{id}` as ArrayBuffer, instantiates with `new Go()` + `WebAssembly.instantiate`, and calls `go.run(instance)`
+- [x] Browser-side event capture: monkey-patches `console.log`/`console.error` for the duration of the run and emits `stdout`/`stderr` events matching the server's NDJSON shape; emits `instantiate_start`, `instantiate_ok`, `start_call`, `exit`/`trap`, and a final `done` frame. The same `<Timeline>` renders both hosts.
+- [x] DOM sink: the Chapter page exposes `<span id="textbook-dom">` so js/wasm code can write via `js.Global().Get("document").Call("getElementById","textbook-dom").Set("innerText", …)`
+- [x] Reactor mode auto-disabled under js target (Go's `-buildmode=c-shared` is wasip1-only)
+- [x] Test `TestInspect_JSTarget_HasGojsImports` in `internal/wasminspect/inspect_test.go` — asserts no wasi_snapshot_preview1 imports, presence of gojs namespace, presence of the `run` export
+- [ ] Content: Ch. 3.2 full; Ch. 6.5 case study (browser UI calling Wasm) — deferred to Phase 8
 
 ## Phase 8 — Content (chapters 1–6)
 

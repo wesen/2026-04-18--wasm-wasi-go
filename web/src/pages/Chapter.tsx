@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { browserRunWasm } from "../browserRun";
 
 type Target = "wasip1" | "js";
 type BuildMode = "command" | "reactor";
@@ -318,6 +319,24 @@ export function Chapter() {
     setRunError(null);
     setEvents([]);
     setDone(null);
+
+    // GOOS=js target: instantiate in the browser via wasm_exec.js. We skip
+    // the server-side wazero path entirely — the whole point of Ch. 3.2 is
+    // that the host is genuinely different, not an emulation.
+    if (compileResult.target === "js") {
+      try {
+        const done = await browserRunWasm(compileResult.wasmId, (ev) => {
+          setEvents((prev) => prev.concat(ev as WasmEvent));
+        });
+        setDone(done);
+      } catch (e) {
+        setRunError((e as Error).message);
+      } finally {
+        setRunning(false);
+      }
+      return;
+    }
+
     try {
       const r = await fetch("/api/run/stream", {
         method: "POST",
@@ -371,6 +390,14 @@ export function Chapter() {
 
   const displayedEvents = coalesceWasi ? coalesce(events) : events;
 
+  useEffect(() => {
+    if (target === "js" && buildMode === "reactor") {
+      // Go's reactor build (-buildmode=c-shared) is wasip1-only. Nudge
+      // users back to command if they ever reach the invalid combo.
+      setBuildMode("command");
+    }
+  }, [target, buildMode]);
+
   return (
     <main className="mx-auto max-w-7xl p-6">
       <Link to="/" className="text-sm text-blue-600 underline">
@@ -378,10 +405,15 @@ export function Chapter() {
       </Link>
       <h1 className="mt-2 text-2xl font-semibold">Chapter: {slug}</h1>
       <p className="mt-1 text-sm text-neutral-600">
-        Phase 4. Compile is real <code>go build</code>; run streams live
-        events from <code>wazero</code> including every{" "}
-        <code>wasi_snapshot_preview1</code> call.
+        Phase 7. Compile is real <code>go build</code>. Under{" "}
+        <code>wasip1</code>, run streams live events from{" "}
+        <code>wazero</code>; under <code>js</code>, the module is instantiated
+        in this browser tab via the Go-bundled <code>wasm_exec.js</code>.
       </p>
+      <div className="mt-2 rounded border border-dashed border-neutral-300 bg-neutral-50 p-2 text-xs font-mono">
+        <span className="text-neutral-500">DOM sink · </span>
+        <span id="textbook-dom">(js/wasm can write here via syscall/js)</span>
+      </div>
 
       <div className="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* SOURCE pane */}

@@ -76,3 +76,53 @@ func TestInspect_HelloHasExpectedShape(t *testing.T) {
 		t.Fatalf("expected at least one memory")
 	}
 }
+
+// TestInspect_JSTarget_HasGojsImports documents the key Ch. 3.2 contrast:
+// GOOS=js produces a binary whose imports come from the gojs namespace
+// (for Go 1.21+), not wasi_snapshot_preview1. Same Go source, radically
+// different module interface.
+func TestInspect_JSTarget_HasGojsImports(t *testing.T) {
+	svc, err := compile.New(compile.Options{Timeout: 60 * time.Second})
+	if err != nil {
+		t.Fatalf("compile service: %v", err)
+	}
+	src := `package main
+func main() {}
+`
+	r, err := svc.Build(context.Background(), compile.Request{
+		Source: src,
+		Target: compile.TargetJS,
+	})
+	if err != nil {
+		t.Fatalf("build js: %v", err)
+	}
+	if r.ExitCode != 0 {
+		t.Fatalf("js compile failed: %s", r.Stderr)
+	}
+	if len(r.Wasm) == 0 {
+		t.Fatalf("js compile produced no wasm")
+	}
+
+	mod, err := wasminspect.Inspect(context.Background(), r.Wasm)
+	if err != nil {
+		t.Fatalf("inspect: %v", err)
+	}
+
+	if mod.ImportNamespaces["wasi_snapshot_preview1"] != 0 {
+		t.Fatalf("GOOS=js should not import wasi_snapshot_preview1; got %+v",
+			mod.ImportNamespaces)
+	}
+	if mod.ImportNamespaces["gojs"] == 0 {
+		t.Fatalf("GOOS=js should import from gojs namespace; got %+v",
+			mod.ImportNamespaces)
+	}
+	var sawRun bool
+	for _, e := range mod.Exports {
+		if e.Name == "run" {
+			sawRun = true
+		}
+	}
+	if !sawRun {
+		t.Fatalf("GOOS=js module should export 'run'; got %+v", mod.Exports)
+	}
+}

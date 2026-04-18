@@ -1221,3 +1221,98 @@ delete status: 204
 ```
 
 The reactor's state — `var count int32` — persisted across the four independent POSTs because the `wazero.Module` stayed alive in `internal/instances.Registry` between requests. Destroying the instance (or recompiling / switching to command mode) resets the counter.
+
+## Step 13: Phase 7 — GOOS=js in the browser
+
+Wired the frontend to actually instantiate GOOS=js wasm in the browser tab, not on the server. When the reader flips the target selector, the module's imports and exports change measurably and visibly — and the execution path changes too: the wasip1 flow streams events from backend wazero, and the js flow runs in the user's own browser via the Go-bundled `wasm_exec.js` shim. Same Go source, two hosts, two radically different module shapes.
+
+### Prompt Context
+
+**User prompt (verbatim):** "continue" (see also Step 12)
+
+**Assistant interpretation:** Execute Phase 7 — prove that "the host is the thing that matters" is a real claim by compiling the same source for two different hosts and running it in both places.
+
+**Inferred user intent:** Ch. 3.2 of the design-doc is the chapter that teaches the single biggest mental-model switch for readers coming from either web-Wasm or server-Wasm alone. Readers who only know one target will generalize from it wrongly. Phase 7 makes the two hosts sit next to each other.
+
+**Commit (code):** `<pending>` — ":sparkles: Phase 7: GOOS=js target runs in the browser via wasm_exec.js"
+
+### What I did
+
+1. **Verified the compile+inspect contract for `GOOS=js`.** Added `TestInspect_JSTarget_HasGojsImports` to `internal/wasminspect/inspect_test.go` asserting that the js-target binary has `gojs` imports, no `wasi_snapshot_preview1` imports, and a `run` export (the wasm_exec.js entrypoint).
+2. **`web/src/browserRun.ts`.** New file with `browserRunWasm(wasmId, onEvent)`: loads `/assets/wasm_exec.js` via a single-shot `<script>` tag (cached by a module-level Promise), fetches the wasm bytes, instantiates with `new Go()` + `WebAssembly.instantiate`, monkey-patches `console.log`/`console.error` for the run's duration to capture stdio, emits `instantiate_start`/`instantiate_ok`/`start_call`/`stdout`/`stderr`/`exit`/`trap` events in the same shape the backend NDJSON stream produces, and returns a `done` frame.
+3. **`web/src/pages/Chapter.tsx`.** `doRun` now branches on `compileResult.target`: js → `browserRunWasm`, wasip1 → existing `/api/run/stream` fetch. The `<Timeline>` and events list are target-agnostic and render both without change.
+4. **Small DOM sink on the Chapter page** (`<span id="textbook-dom">`) so js/wasm code can demonstrate `syscall/js` interop without needing reader-authored DOM nodes.
+5. **Auto-correct invalid combinations**: target=js + buildMode=reactor gets nudged back to command, because Go's `-buildmode=c-shared` is wasip1-only.
+6. **Live verification** via curl + inspect:
+   - wasip1 `fmt.Println("hello")`: imports `wasi_snapshot_preview1` × 16, exports `_start` + `memory`, 2,478,199 bytes.
+   - js `fmt.Println("hello")`: imports `gojs` × 20, exports `run`/`mem`/`resume`/`getsp`, 2,506,971 bytes.
+
+### Why
+
+Ch. 3.2 ("same code, different host") is only teachable when the reader can actually run the same source in both places. A text description "imports would be different" is a tutorial; flipping a radio button and watching the imports list and the exports list change is an experiment. Phase 7 is that flip.
+
+### What worked
+
+1. Loading `wasm_exec.js` via a one-shot `<script>` tag + module-level Promise cache is the right tradeoff. `wasm_exec.js` is not an ES module — it installs `globalThis.Go` — so `import()` would fail. A `<script>` load is cheap and happens at most once per page session.
+2. Reusing the backend's event-shape for browser-side events means one `<Timeline>` component works for both hosts. The reader sees the same kind of visualization regardless of where execution is happening.
+3. `compileResult.target` lives in the object the `/api/compile` handler already returns. I didn't need to plumb a new "where does this run" concept — the compile result already says what host it targets, and the runner branches naturally.
+
+### What didn't work
+
+1. **The `_js_test.go` trap.** First attempt put the GOOS=js test in its own file, `inspect_js_test.go`. Go's build constraints treat filename suffixes as implicit GOOS/GOARCH markers — `_js_test.go` compiles only when `GOOS=js`, which is *never* for a test of our server code. The test silently disappeared from `go test` output; `go test -list` showed only the unrelated test. Moved the function body into the main `inspect_test.go`; both tests now run. Lesson: avoid `_js`/`_linux`/`_windows`/`_wasm`/`_amd64`/`_arm64` suffixes on non-GOOS-specific files.
+
+### What I learned
+
+1. Go 1.25's `GOOS=js GOARCH=wasm` module uses the `gojs` import namespace, *not* `go` (which older Go versions used). Go 1.21's switch to `gojs` is documented but easy to get wrong from memory. The test anchors on the real value.
+2. The `run` export is how `wasm_exec.js` enters the module (think of it as the js equivalent of `_start`). `mem`/`resume`/`getsp` are supporting exports the shim uses for scheduling.
+3. Browser-side `WebAssembly.instantiate` accepts an `ArrayBuffer` directly; no need for `instantiateStreaming` (which requires a `Response` and a correctly-MIME'd server). Simpler and more portable.
+4. Monkey-patching `console.log` during a run is the idiomatic way to capture Go's `fmt.Println` output under the js target — `wasm_exec.js` pipes writes through `globalThis.fs.writeSync` which eventually reaches `console.log`.
+
+### What was tricky to build
+
+1. **Matching event shapes across radically different runtimes.** The wazero backend emits `wasi_call` events; the browser host can't because there's no analog — `syscall/js` calls go through a different (and private) path. I elected not to emulate `wasi_call` events under js; the Timeline naturally renders fewer stripes for a js run, which itself is pedagogically correct: "under js there are no WASI calls because there is no WASI host."
+2. **Knowing where the capture writers sit.** `wasm_exec.js` provides its own `fs` shim that routes guest writes to `console.log`. To capture them I patched `console.log` at run start and restored on completion. A more robust option would be to swap `globalThis.fs.writeSync` directly; left for polish.
+3. **Keeping the existing timeline/component tree unchanged.** Both paths emit the same event shapes (`{kind, offsetMs, payload}`); the Chapter page stores them in the same `events` state; `<Timeline>` doesn't need to know which host produced them. A cleanup follow-up would be to annotate each event with `source: "wazero" | "browser"` for debugging, but isn't needed for the exit criterion.
+
+### What warrants a second pair of eyes
+
+1. The monkey-patch of `console.log`. If another tab/window or React component writes to `console.log` during the wasm run, it will be captured as module stdout. In practice nothing else writes during the ~1s of a typical `fmt.Println` module, but reviewers should flag if we ever see spurious stdout chunks from unrelated code.
+2. The auto-nudge from reactor→command when switching to js target. An alternate design is to show an inline "reactor is wasip1-only" note and leave the reader's selection alone. The current "silently fix" is less informative; consider switching.
+3. `wasm_exec.js` is loaded from the server (`$(go env GOROOT)/lib/wasm/wasm_exec.js`). If the server's Go toolchain ever diverges from the one that compiled the wasm (e.g. caching a wasm blob that was built by an older Go, then upgrading the server's Go), the ABI between the module and the shim can mismatch. Current code always uses the system toolchain for both, so in practice fine, but worth a note.
+
+### What should be done in the future
+
+1. Annotate `js_import` events when wasm_exec.js's shim receives a `syscall/js.valueCall` — would give the js timeline a `wasi_call`-equivalent.
+2. Let readers toggle between the two targets with a single switch on the Chapter page (currently they can, but there's no "compare side-by-side" view). A split pane showing both imports/exports at once would be the definitive §3.2 experience.
+3. Phase 8 content for Ch. 3.2 and Ch. 6.5 (browser UI calling wasm) — both chapters have their infra now.
+4. If the `go.run(instance)` promise is still pending after the reader navigates away, orphan runtime. Consider a `finally { go.exit(0) }` or AbortController equivalent.
+
+### Code review instructions
+
+1. `web/src/browserRun.ts` — ~110 lines, single function.
+2. `web/src/pages/Chapter.tsx` — `doRun` branching on `compileResult.target === "js"`; DOM sink `<span id="textbook-dom">`; the `useEffect` that un-selects reactor when target flips to js.
+3. `internal/wasminspect/inspect_test.go` — `TestInspect_JSTarget_HasGojsImports` is the regression anchor.
+4. Reproduce without a browser:
+   ```bash
+   go test -timeout 120s -count=1 ./internal/wasminspect/ -v
+   make build-server && ./bin/textbook-server -addr :8080
+   # compare the two targets via the inspect endpoint (see technical details)
+   ```
+
+### Technical details
+
+Side-by-side inspection (same `fmt.Println("hello")` source):
+
+```
+=== GOOS=js ===
+importNamespaces: {'gojs': 20}
+exports: ['getsp', 'mem', 'resume', 'run']
+totalBytes: 2,506,971
+
+=== GOOS=wasip1 ===
+importNamespaces: {'wasi_snapshot_preview1': 16}
+exports: ['_start', 'memory']
+totalBytes: 2,478,199
+```
+
+Two hosts, two lifecycle protocols (`run(instance)` vs. auto-`_start`), two completely different import surfaces. No simulation — both are real Go 1.25.5 `go build` outputs inspected by parsing the wasm binary directly.
